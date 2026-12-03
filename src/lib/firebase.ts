@@ -7,6 +7,17 @@ function readEnv(key: string): string {
   return typeof value === 'string' ? value.trim() : '';
 }
 
+function isAiStudioPreviewHost(): boolean {
+  if (typeof window === 'undefined') return false;
+  const host = window.location.hostname.toLowerCase();
+  return (
+    host.endsWith('.run.app') &&
+    (host.startsWith('ais-dev-') ||
+      host.startsWith('ais-pre-') ||
+      host.includes('asia-southeast1.run.app'))
+  );
+}
+
 function resolveFirebaseConfig(): FirebaseOptions {
   const envApiKey = readEnv('VITE_FIREBASE_API_KEY');
   const envAuthDomain = readEnv('VITE_FIREBASE_AUTH_DOMAIN');
@@ -14,6 +25,15 @@ function resolveFirebaseConfig(): FirebaseOptions {
   const envAppId = readEnv('VITE_FIREBASE_APP_ID');
   const envStorageBucket = readEnv('VITE_FIREBASE_STORAGE_BUCKET');
   const envMessagingSenderId = readEnv('VITE_FIREBASE_MESSAGING_SENDER_ID');
+
+  if (
+    isAiStudioPreviewHost() &&
+    envProjectId &&
+    firebaseConfig.projectId &&
+    envProjectId !== firebaseConfig.projectId
+  ) {
+    return firebaseConfig;
+  }
 
   const hasAnyEnvOverride = Boolean(
     envApiKey || envAuthDomain || envProjectId || envAppId,

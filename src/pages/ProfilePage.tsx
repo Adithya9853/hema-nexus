@@ -8,6 +8,7 @@ import {
   Database,
   Download,
   FileText,
+  KeyRound,
   LogOut,
   QrCode,
   Settings,
@@ -21,6 +22,7 @@ import {
   StatusBanner,
 } from '../components/ui/HemaPrimitives.tsx';
 import { useAuth } from '../contexts/AuthContext.tsx';
+import { apiRequest } from '../services/api/client.ts';
 import type { NavSection } from '../types/hema.ts';
 
 interface ProfilePageProps {
@@ -38,11 +40,23 @@ export function ProfilePage({ onNavigate }: ProfilePageProps) {
   const [qrDataUrl, setQrDataUrl] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState(false);
 
+  const [hasLocalPassword, setHasLocalPassword] = useState<boolean | null>(null);
+  const [currentPassword, setCurrentPassword] = useState('');
+  const [newPassword, setNewPassword] = useState('');
+  const [savingPassword, setSavingPassword] = useState(false);
+  const [passwordNotice, setPasswordNotice] = useState<string | null>(null);
+  const [passwordError, setPasswordError] = useState<string | null>(null);
+
   useEffect(() => {
     if (profile) {
       setFullName(profile.fullName || '');
       setPhone(profile.phone || '');
       setDateOfBirth(profile.dateOfBirth || '');
+      apiRequest<{ hasLocalPassword: boolean }>('/api/auth/password-status', {
+        method: 'GET',
+      })
+        .then((res) => setHasLocalPassword(res.hasLocalPassword))
+        .catch(() => setHasLocalPassword(null));
     }
   }, [profile]);
 
@@ -59,6 +73,37 @@ export function ProfilePage({ onNavigate }: ProfilePageProps) {
       .then(setQrDataUrl)
       .catch(() => setQrDataUrl(null));
   }, [profile]);
+
+  const handleSavePassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSavingPassword(true);
+    setPasswordNotice(null);
+    setPasswordError(null);
+    try {
+      await apiRequest<{ ok: boolean; hasLocalPassword: boolean }>(
+        '/api/auth/password',
+        {
+          method: 'POST',
+          body: {
+            ...(hasLocalPassword ? { currentPassword } : {}),
+            newPassword,
+          },
+        },
+      );
+      setHasLocalPassword(true);
+      setCurrentPassword('');
+      setNewPassword('');
+      setPasswordNotice(
+        'Email & password sign-in is now enabled for your account.',
+      );
+    } catch (err) {
+      setPasswordError(
+        err instanceof Error ? err.message : 'Unable to save password.',
+      );
+    } finally {
+      setSavingPassword(false);
+    }
+  };
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -279,6 +324,91 @@ export function ProfilePage({ onNavigate }: ProfilePageProps) {
                   className="w-full sm:w-auto min-h-[46px] px-5 py-2.5 rounded-lg hn-btn-primary text-sm font-semibold disabled:opacity-60 whitespace-nowrap"
                 >
                   {saving ? 'Saving...' : 'Save Profile'}
+                </button>
+              </div>
+            </form>
+          </HemaCard>
+
+          <HemaCard className="p-4 sm:p-6">
+            <form onSubmit={handleSavePassword} className="space-y-4">
+              <div className="flex items-center gap-2.5">
+                <KeyRound className="w-4 h-4 text-[#005EB8] dark:text-sky-400" />
+                <div>
+                  <h2 className="font-display text-sm sm:text-base font-semibold text-slate-900 dark:text-slate-100">
+                    Direct Email Sign-In Password
+                  </h2>
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                    {hasLocalPassword
+                      ? 'Update your local password for signing in with email when Google popups are unavailable.'
+                      : 'Set a local password so you can also sign in directly with your email inside embedded chat previews.'}
+                  </p>
+                </div>
+              </div>
+
+              {passwordError && (
+                <StatusBanner
+                  variant="error"
+                  message={passwordError}
+                  onDismiss={() => setPasswordError(null)}
+                />
+              )}
+
+              {passwordNotice && (
+                <StatusBanner
+                  variant="success"
+                  message={passwordNotice}
+                  onDismiss={() => setPasswordNotice(null)}
+                />
+              )}
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                {hasLocalPassword && (
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
+                      Current Password
+                    </label>
+                    <input
+                      type="password"
+                      required
+                      minLength={8}
+                      autoComplete="current-password"
+                      value={currentPassword}
+                      onChange={(e) => setCurrentPassword(e.target.value)}
+                      placeholder="Current password"
+                      className="w-full h-11 px-3 rounded-lg border border-[#D5E0EC] dark:border-[#24364D] bg-[#F8FAFC] dark:bg-[#0D1622] text-sm text-slate-900 dark:text-slate-100 focus:outline-none focus:border-[#005EB8] dark:focus:border-sky-400"
+                    />
+                  </div>
+                )}
+
+                <div className={hasLocalPassword ? '' : 'sm:col-span-2'}>
+                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
+                    {hasLocalPassword ? 'New Password' : 'Set Local Password'}
+                  </label>
+                  <input
+                    type="password"
+                    required
+                    minLength={8}
+                    maxLength={128}
+                    autoComplete="new-password"
+                    value={newPassword}
+                    onChange={(e) => setNewPassword(e.target.value)}
+                    placeholder="Minimum 8 characters"
+                    className="w-full h-11 px-3 rounded-lg border border-[#D5E0EC] dark:border-[#24364D] bg-[#F8FAFC] dark:bg-[#0D1622] text-sm text-slate-900 dark:text-slate-100 focus:outline-none focus:border-[#005EB8] dark:focus:border-sky-400"
+                  />
+                </div>
+              </div>
+
+              <div className="flex justify-end">
+                <button
+                  type="submit"
+                  disabled={savingPassword}
+                  className="w-full sm:w-auto min-h-[42px] px-4 py-2 rounded-lg bg-[#0B2239] dark:bg-[#17283D] hover:bg-[#133252] dark:hover:bg-[#1E3450] border border-transparent dark:border-[#294364] text-white text-xs font-semibold disabled:opacity-60 whitespace-nowrap"
+                >
+                  {savingPassword
+                    ? 'Saving...'
+                    : hasLocalPassword
+                      ? 'Update Local Password'
+                      : 'Enable Email Sign-In'}
                 </button>
               </div>
             </form>

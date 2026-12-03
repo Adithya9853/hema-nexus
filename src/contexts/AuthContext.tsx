@@ -33,6 +33,8 @@ interface AuthContextValue {
   setThemeMode: (mode: UserPreferences['theme']) => Promise<void>;
   signInWithGoogle: () => Promise<void>;
   signInWithEmail: (email: string, password: string) => Promise<void>;
+  claimAdminBootstrap: (email: string, password: string) => Promise<void>;
+  signInWithAdminPasscode: (email: string, passcode: string) => Promise<void>;
   registerWithEmail: (payload: {
     email: string;
     password: string;
@@ -167,11 +169,22 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       await signInWithPopup(auth, googleAuthProvider);
     } catch (err: any) {
       const code = err?.code || '';
-      if (code === 'auth/popup-closed-by-user') {
-        setAuthError('Sign-in popup was closed before completing authentication.');
-      } else if (code === 'auth/popup-blocked') {
+      const insideIframe =
+        typeof window !== 'undefined' && window.self !== window.top;
+      if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
         setAuthError(
-          'Browser blocked the sign-in popup. Allow popups for this site and retry.',
+          insideIframe
+            ? 'Google sign-in popup closed or was blocked inside the embedded chat preview. Use Email Sign-In / Register / Admin Setup below, or open the app in a new tab.'
+            : 'Sign-in popup was closed before completing authentication.',
+        );
+      } else if (
+        code === 'auth/popup-blocked' ||
+        code === 'auth/operation-not-supported-in-this-environment'
+      ) {
+        setAuthError(
+          insideIframe
+            ? 'Your browser blocked Google popups inside this embedded chat preview. Sign in directly below or open the app in a new tab.'
+            : 'Browser blocked the sign-in popup. Allow popups for this site and retry.',
         );
       } else if (code === 'auth/unauthorized-domain') {
         const currentHost =
@@ -188,6 +201,20 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
   }, []);
 
+  const applyLocalSession = useCallback((token: string, nextProfile: UserProfile) => {
+    inMemoryLocalToken = token;
+    setProfile(nextProfile);
+    if (nextProfile?.preferences?.theme) {
+      try {
+        if (window.localStorage.getItem(THEME_OVERRIDE_KEY)) {
+          setLocalThemeMode(nextProfile.preferences.theme);
+        }
+      } catch {
+        // Keep default light clinical theme
+      }
+    }
+  }, []);
+
   const signInWithEmail = useCallback(
     async (email: string, password: string) => {
       setAuthError(null);
@@ -200,17 +227,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
             requiresAuth: false,
           },
         );
-        inMemoryLocalToken = res.token;
-        setProfile(res.profile);
-        if (res.profile?.preferences?.theme) {
-          try {
-            if (window.localStorage.getItem(THEME_OVERRIDE_KEY)) {
-              setLocalThemeMode(res.profile.preferences.theme);
-            }
-          } catch {
-            // Keep default dark primary aesthetic
-          }
-        }
+        applyLocalSession(res.token, res.profile);
       } catch (err) {
         const msg =
           err instanceof Error ? err.message : 'Email sign-in failed.';
@@ -218,7 +235,53 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         throw err;
       }
     },
-    [],
+    [applyLocalSession],
+  );
+
+  const claimAdminBootstrap = useCallback(
+    async (email: string, password: string) => {
+      setAuthError(null);
+      try {
+        const res = await apiRequest<{ token: string; profile: UserProfile }>(
+          '/api/auth/bootstrap-admin',
+          {
+            method: 'POST',
+            body: { email, password },
+            requiresAuth: false,
+          },
+        );
+        applyLocalSession(res.token, res.profile);
+      } catch (err) {
+        const msg =
+          err instanceof Error ? err.message : 'Admin setup failed.';
+        setAuthError(msg);
+        throw err;
+      }
+    },
+    [applyLocalSession],
+  );
+
+  const signInWithAdminPasscode = useCallback(
+    async (email: string, passcode: string) => {
+      setAuthError(null);
+      try {
+        const res = await apiRequest<{ token: string; profile: UserProfile }>(
+          '/api/auth/admin-passcode',
+          {
+            method: 'POST',
+            body: { email, passcode },
+            requiresAuth: false,
+          },
+        );
+        applyLocalSession(res.token, res.profile);
+      } catch (err) {
+        const msg =
+          err instanceof Error ? err.message : 'Admin passcode sign-in failed.';
+        setAuthError(msg);
+        throw err;
+      }
+    },
+    [applyLocalSession],
   );
 
   const registerWithEmail = useCallback(
@@ -240,8 +303,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
             requiresAuth: false,
           },
         );
-        inMemoryLocalToken = res.token;
-        setProfile(res.profile);
+        applyLocalSession(res.token, res.profile);
       } catch (err) {
         const msg =
           err instanceof Error ? err.message : 'Account registration failed.';
@@ -249,7 +311,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         throw err;
       }
     },
-    [],
+    [applyLocalSession],
   );
 
   const signOutUser = useCallback(async () => {
@@ -331,6 +393,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         setThemeMode,
         signInWithGoogle,
         signInWithEmail,
+        claimAdminBootstrap,
+        signInWithAdminPasscode,
         registerWithEmail,
         signOutUser,
         refreshProfile,

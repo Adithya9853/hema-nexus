@@ -1,10 +1,17 @@
+import crypto from 'node:crypto';
 import { Router, type Request, type Response } from 'express';
 import { eq } from 'drizzle-orm';
 import { db } from '../db/index.ts';
 import { hospitals, users } from '../db/schema.ts';
 import {
   authenticateLocalUser,
+  claimBootstrapAdminPassword,
+  getActiveAdminByEmail,
+  hasConfiguredAdminPassword,
+  hasUnclaimedAdminAccount,
+  hasUserLocalPassword,
   registerLocalUser,
+  setUserLocalPassword,
 } from '../db/users.ts';
 import { revokeSessionToken, signSessionToken } from '../lib/sessionAuth.ts';
 import { requireAuth, type AuthRequest } from '../middleware/auth.ts';
@@ -19,6 +26,158 @@ const authRateLimiter = createRateLimiter({
   keyPrefix: 'auth',
   message: 'Too many authentication attempts. Please wait a minute before retrying.',
 });
+
+function getConfiguredAdminPasscode(): string | null {
+  const raw = process.env.ADMIN_ACCESS_PASSCODE?.trim();
+  if (!raw || raw.length < 8) return null;
+  return raw;
+}
+
+function constantTimePasscodeMatch(input: string, expected: string): boolean {
+  const inputDigest = crypto.createHash('sha256').update(input, 'utf8').digest();
+  const expectedDigest = crypto
+    .createHash('sha256')
+    .update(expected, 'utf8')
+    .digest();
+  return crypto.timingSafeEqual(inputDigest, expectedDigest);
+}
+
+authRouter.get('/bootstrap-status', async (_req: Request, res: Response) => {
+  try {
+    const passcodeConfigured = Boolean(getConfiguredAdminPasscode());
+    const [adminPasswordConfigured, unclaimedAdminExists] = await Promise.all([
+      hasConfiguredAdminPassword(),
+      hasUnclaimedAdminAccount(),
+    ]);
+    res.json({
+      passcodeConfigured,
+      adminPasswordConfigured,
+      adminClaimAvailable:
+        !passcodeConfigured && !adminPasswordConfigured && unclaimedAdminExists,
+    });
+  } catch (error) {
+    console.error('Failed to inspect bootstrap status:', error);
+    res.status(500).json({ error: 'Unable to check authentication setup status.' });
+  }
+});
+
+authRouter.post(
+  '/bootstrap-admin',
+  authRateLimiter,
+  async (req: Request, res: Response) => {
+    try {
+      if (getConfiguredAdminPasscode()) {
+        res.status(403).json({
+          error:
+            'Admin access is managed via server passcode configuration. Use Admin Passcode Sign-In.',
+        });
+        return;
+      }
+
+      const email = sanitizeText(req.body?.email, 160)?.toLowerCase();
+      const password =
+        typeof req.body?.password === 'string' ? req.body.password : '';
+
+      if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+        res.status(400).json({ error: 'A valid administrator email address is required.' });
+        return;
+      }
+      if (password.length < 8 || password.length > 128) {
+        res.status(400).json({
+          error: 'Password must be between 8 and 128 characters.',
+        });
+        return;
+      }
+
+      const claimedUser = await claimBootstrapAdminPassword(email, password);
+      if (!claimedUser) {
+        res.status(403).json({
+          error: 'Unable to complete first-run admin setup with those credentials.',
+        });
+        return;
+      }
+
+      const token = signSessionToken({
+        uid: claimedUser.uid,
+        email: claimedUser.email,
+      });
+
+      await appendAuditLog({
+        userUid: claimedUser.uid,
+        actorRole: claimedUser.role,
+        hospitalId: claimedUser.hospitalId,
+        action: 'ADMIN_BOOTSTRAP_CLAIMED',
+        entityType: 'user',
+        entityId: claimedUser.uid,
+        ipAddress: getClientIp(req),
+        details: { provider: 'local' },
+      });
+
+      res.json({ token, profile: claimedUser });
+    } catch (error) {
+      if (error instanceof Error && error.message === 'ADMIN_ALREADY_CLAIMED') {
+        res.status(409).json({
+          error: 'Admin password has already been claimed. Please sign in with email and password.',
+        });
+        return;
+      }
+      console.error('Admin bootstrap failed:', error);
+      res.status(500).json({ error: 'Unable to complete admin setup.' });
+    }
+  },
+);
+
+authRouter.post(
+  '/admin-passcode',
+  authRateLimiter,
+  async (req: Request, res: Response) => {
+    try {
+      const configuredPasscode = getConfiguredAdminPasscode();
+      if (!configuredPasscode) {
+        res.status(404).json({
+          error: 'Admin passcode sign-in is not configured on this server.',
+        });
+        return;
+      }
+
+      const email = sanitizeText(req.body?.email, 160)?.toLowerCase();
+      const passcode =
+        typeof req.body?.passcode === 'string' ? req.body.passcode : '';
+
+      if (!email || !passcode) {
+        res.status(400).json({ error: 'Admin email and passcode are required.' });
+        return;
+      }
+
+      const adminUser = await getActiveAdminByEmail(email);
+      if (!adminUser || !constantTimePasscodeMatch(passcode, configuredPasscode)) {
+        res.status(401).json({ error: 'Invalid admin email or passcode.' });
+        return;
+      }
+
+      const token = signSessionToken({
+        uid: adminUser.uid,
+        email: adminUser.email,
+      });
+
+      await appendAuditLog({
+        userUid: adminUser.uid,
+        actorRole: adminUser.role,
+        hospitalId: adminUser.hospitalId,
+        action: 'ADMIN_PASSCODE_LOGIN',
+        entityType: 'user',
+        entityId: adminUser.uid,
+        ipAddress: getClientIp(req),
+        details: { provider: 'local_passcode' },
+      });
+
+      res.json({ token, profile: adminUser });
+    } catch (error) {
+      console.error('Admin passcode login failed:', error);
+      res.status(500).json({ error: 'Unable to verify admin passcode.' });
+    }
+  },
+);
 
 authRouter.post('/register', authRateLimiter, async (req: Request, res: Response) => {
   try {
@@ -129,7 +288,15 @@ authRouter.post('/login', authRateLimiter, async (req: Request, res: Response) =
       return;
     }
 
-    const user = await authenticateLocalUser(email, password);
+    const configuredPasscode = getConfiguredAdminPasscode();
+    const maybeAdmin = configuredPasscode ? await getActiveAdminByEmail(email) : null;
+    const user =
+      configuredPasscode && maybeAdmin
+        ? constantTimePasscodeMatch(password, configuredPasscode)
+          ? maybeAdmin
+          : null
+        : await authenticateLocalUser(email, password);
+
     if (!user) {
       res.status(401).json({ error: 'Invalid email or password.' });
       return;
@@ -176,6 +343,74 @@ authRouter.post('/login', authRateLimiter, async (req: Request, res: Response) =
   }
 });
 
+authRouter.get(
+  '/password-status',
+  requireAuth,
+  async (req: AuthRequest, res: Response) => {
+    try {
+      const hasLocalPassword = await hasUserLocalPassword(req.user!.uid);
+      res.json({ hasLocalPassword });
+    } catch (error) {
+      console.error('Failed to check password status:', error);
+      res.status(500).json({ error: 'Unable to check password status.' });
+    }
+  },
+);
+
+authRouter.post(
+  '/password',
+  requireAuth,
+  authRateLimiter,
+  async (req: AuthRequest, res: Response) => {
+    try {
+      const currentPassword =
+        typeof req.body?.currentPassword === 'string'
+          ? req.body.currentPassword
+          : undefined;
+      const newPassword =
+        typeof req.body?.newPassword === 'string' ? req.body.newPassword : '';
+
+      if (newPassword.length < 8 || newPassword.length > 128) {
+        res.status(400).json({
+          error: 'New password must be between 8 and 128 characters.',
+        });
+        return;
+      }
+
+      const outcome = await setUserLocalPassword(
+        req.user!.uid,
+        newPassword,
+        currentPassword,
+      );
+
+      if (outcome === 'not_found') {
+        res.status(404).json({ error: 'Account record not found.' });
+        return;
+      }
+      if (outcome === 'invalid_current') {
+        res.status(401).json({ error: 'Current password is incorrect.' });
+        return;
+      }
+
+      await appendAuditLog({
+        userUid: req.user!.uid,
+        actorRole: req.dbUser!.role,
+        hospitalId: req.dbUser!.hospitalId,
+        action: 'USER_PASSWORD_UPDATED',
+        entityType: 'user',
+        entityId: req.user!.uid,
+        ipAddress: getClientIp(req),
+        details: { provider: req.user!.provider },
+      });
+
+      res.json({ ok: true, hasLocalPassword: true });
+    } catch (error) {
+      console.error('Failed to update local password:', error);
+      res.status(500).json({ error: 'Unable to update local password.' });
+    }
+  },
+);
+
 authRouter.post('/logout', requireAuth, async (req: AuthRequest, res: Response) => {
   const revoked =
     req.user?.provider === 'local' && req.authToken
@@ -194,3 +429,4 @@ authRouter.post('/logout', requireAuth, async (req: AuthRequest, res: Response) 
   });
   res.json({ ok: true });
 });
+

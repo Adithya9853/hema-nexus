@@ -1,4 +1,4 @@
-import { eq, ilike } from 'drizzle-orm';
+import { and, eq, ilike, isNotNull, isNull, ne } from 'drizzle-orm';
 import crypto from 'node:crypto';
 import { db } from './index.ts';
 import {
@@ -233,3 +233,132 @@ export async function adminUpdateUser(
 
   return result[0] ? toPublicUser(result[0]) : null;
 }
+
+export async function hasConfiguredAdminPassword(): Promise<boolean> {
+  const rows = await db
+    .select({ uid: users.uid })
+    .from(users)
+    .where(and(eq(users.role, 'admin'), isNotNull(users.passwordHash)))
+    .limit(1);
+  return rows.length > 0;
+}
+
+export async function hasUnclaimedAdminAccount(): Promise<boolean> {
+  const rows = await db
+    .select({ uid: users.uid })
+    .from(users)
+    .where(
+      and(
+        eq(users.role, 'admin'),
+        isNull(users.passwordHash),
+        ne(users.accountStatus, 'suspended'),
+      ),
+    )
+    .limit(1);
+  return rows.length > 0;
+}
+
+export async function claimBootstrapAdminPassword(
+  email: string,
+  password: string,
+): Promise<PublicDbUser | null> {
+  const normalizedEmail = email.trim().toLowerCase();
+  const passwordHash = hashPassword(password);
+
+  return db.transaction(async (tx) => {
+    const alreadyClaimed = await tx
+      .select({ uid: users.uid })
+      .from(users)
+      .where(and(eq(users.role, 'admin'), isNotNull(users.passwordHash)))
+      .limit(1);
+
+    if (alreadyClaimed.length > 0) {
+      throw new Error('ADMIN_ALREADY_CLAIMED');
+    }
+
+    const updated = await tx
+      .update(users)
+      .set({
+        passwordHash,
+        updatedAt: new Date(),
+      })
+      .where(
+        and(
+          ilike(users.email, normalizedEmail),
+          eq(users.role, 'admin'),
+          isNull(users.passwordHash),
+          ne(users.accountStatus, 'suspended'),
+        ),
+      )
+      .returning();
+
+    if (updated.length === 0) {
+      return null;
+    }
+
+    return toPublicUser(updated[0]);
+  });
+}
+
+export async function getActiveAdminByEmail(
+  email: string,
+): Promise<PublicDbUser | null> {
+  const normalizedEmail = email.trim().toLowerCase();
+  const rows = await db
+    .select()
+    .from(users)
+    .where(
+      and(
+        ilike(users.email, normalizedEmail),
+        eq(users.role, 'admin'),
+        ne(users.accountStatus, 'suspended'),
+      ),
+    )
+    .limit(1);
+  return rows[0] ? toPublicUser(rows[0]) : null;
+}
+
+export async function hasUserLocalPassword(uid: string): Promise<boolean> {
+  const rows = await db
+    .select({ passwordHash: users.passwordHash })
+    .from(users)
+    .where(eq(users.uid, uid))
+    .limit(1);
+  return Boolean(rows[0]?.passwordHash);
+}
+
+export async function setUserLocalPassword(
+  uid: string,
+  newPassword: string,
+  currentPassword?: string,
+): Promise<'ok' | 'invalid_current' | 'not_found'> {
+  const rows = await db
+    .select({
+      uid: users.uid,
+      passwordHash: users.passwordHash,
+    })
+    .from(users)
+    .where(eq(users.uid, uid))
+    .limit(1);
+
+  const row = rows[0];
+  if (!row) return 'not_found';
+
+  if (row.passwordHash) {
+    if (!currentPassword || !verifyPassword(currentPassword, row.passwordHash)) {
+      return 'invalid_current';
+    }
+  }
+
+  const nextHash = hashPassword(newPassword);
+  await db
+    .update(users)
+    .set({
+      passwordHash: nextHash,
+      updatedAt: new Date(),
+    })
+    .where(eq(users.uid, uid));
+
+  return 'ok';
+}
+

@@ -19,6 +19,7 @@ interface BleContextValue {
   lastError: string | null;
   deviceInfo: BleDeviceInfo | null;
   config: BleGattConfiguration;
+  configWarnings: string[];
   support: BleSupportStatus;
   latestPacket: BleParsedPacket | null;
   scanAndConnect: () => Promise<BleDeviceInfo>;

@@ -3,7 +3,7 @@ import type { NextFunction, Request, Response } from 'express';
 import type { DecodedIdToken } from 'firebase-admin/auth';
 import { db } from '../db/index.ts';
 import { hospitals } from '../db/schema.ts';
-import { adminAuth } from '../lib/firebase-admin.ts';
+import { verifyFirebaseIdToken } from '../lib/firebase-admin.ts';
 import { verifySessionToken } from '../lib/sessionAuth.ts';
 import {
   getOrCreateUser,
@@ -92,7 +92,7 @@ export const requireAuth = async (
       return;
     }
 
-    const decodedToken = await adminAuth.verifyIdToken(token);
+    const decodedToken = await verifyFirebaseIdToken(token);
     const dbUser = await getOrCreateUser(
       decodedToken.uid,
       decodedToken.email || '',

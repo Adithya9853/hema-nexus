@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import { HemaCard, StatusBanner } from '../components/ui/HemaPrimitives.tsx';
 import { BRAND_ASSETS } from '../config/assets.ts';
+import { validateBleUuid } from '../config/bleConfig.ts';
 import { useBle } from '../contexts/BleContext.tsx';
 import { useHemaData } from '../contexts/HemaDataContext.tsx';
 import { useSimulatedDevice } from '../contexts/SimulatedDeviceContext.tsx';
@@ -31,6 +32,7 @@ export function DeviceManagementPage({
     lastError,
     deviceInfo,
     config,
+    configWarnings,
     support,
     scanAndConnect,
     reconnect,
@@ -131,14 +133,60 @@ export function DeviceManagementPage({
 
   const handleSaveBleConfig = (e: React.FormEvent) => {
     e.preventDefault();
+    setActionError(null);
+
+    const svcCheck = validateBleUuid(serviceUuidInput, 'service');
+    const measCheck = validateBleUuid(measCharInput, 'characteristic');
+    const ctrlCheck = validateBleUuid(ctrlCharInput, 'characteristic');
+    const firstInvalid = [svcCheck, measCheck, ctrlCheck].find((c) => !c.valid);
+    if (firstInvalid?.error) {
+      setActionError(firstInvalid.error);
+      return;
+    }
+
+    const nextSvc = svcCheck.displayValue;
+    const nextMeas = measCheck.displayValue;
+    const nextCtrl = ctrlCheck.displayValue;
+
+    setServiceUuidInput(nextSvc);
+    setMeasCharInput(nextMeas);
+    setCtrlCharInput(nextCtrl);
+
     updateConfig({
       deviceNamePrefix: prefixInput.trim(),
-      customServiceUuid: serviceUuidInput.trim(),
-      measurementCharacteristicUuid: measCharInput.trim(),
-      controlCharacteristicUuid: ctrlCharInput.trim(),
+      customServiceUuid: nextSvc,
+      measurementCharacteristicUuid: nextMeas,
+      controlCharacteristicUuid: nextCtrl,
     });
     setActionSuccess('ESP32 BLE GATT configuration updated for this session.');
     setShowBleAdvanced(false);
+  };
+
+  const handleClearInvalidGattUuids = () => {
+    const cleanSvc = validateBleUuid(serviceUuidInput, 'service').valid
+      ? serviceUuidInput.trim()
+      : '';
+    const cleanMeas = validateBleUuid(measCharInput, 'characteristic').valid
+      ? measCharInput.trim()
+      : '';
+    const cleanCtrl = validateBleUuid(ctrlCharInput, 'characteristic').valid
+      ? ctrlCharInput.trim()
+      : '';
+
+    setServiceUuidInput(cleanSvc);
+    setMeasCharInput(cleanMeas);
+    setCtrlCharInput(cleanCtrl);
+
+    updateConfig({
+      deviceNamePrefix: prefixInput.trim() || 'Hema',
+      customServiceUuid: cleanSvc,
+      measurementCharacteristicUuid: cleanMeas,
+      controlCharacteristicUuid: cleanCtrl,
+    });
+    setActionError(null);
+    setActionSuccess(
+      'Cleared invalid custom GATT UUIDs. Scanning will use standard Bluetooth SIG services and name prefix.',
+    );
   };
 
   const handleInspectDevice = async (deviceId: number) => {
@@ -283,6 +331,22 @@ export function DeviceManagementPage({
         <StatusBanner
           variant="warning"
           message={`${support.reason} On Android, open this page directly in Chrome with Bluetooth & Location enabled to pair physical ESP32 hardware. On iOS Safari or in-app browsers, use Simulated Device Mode above.`}
+        />
+      )}
+
+      {configWarnings.length > 0 && (
+        <StatusBanner
+          variant="warning"
+          message={configWarnings[0]}
+          action={
+            <button
+              type="button"
+              onClick={handleClearInvalidGattUuids}
+              className="min-h-[34px] px-3 py-1 rounded-md border border-amber-400/50 bg-amber-100/70 dark:bg-amber-900/40 text-xs font-semibold text-amber-900 dark:text-amber-200 whitespace-nowrap"
+            >
+              Clear Invalid UUIDs
+            </button>
+          }
         />
       )}
 

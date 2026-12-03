@@ -1,7 +1,8 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   ArrowRight,
   Building2,
+  ExternalLink,
   Eye,
   EyeOff,
   KeyRound,
@@ -11,25 +12,67 @@ import {
 } from 'lucide-react';
 import { BRAND_ASSETS, BRAND_IDENTITY } from '../../config/assets.ts';
 import { useAuth } from '../../contexts/AuthContext.tsx';
+import { apiRequest } from '../../services/api/client.ts';
 import type { UserRole } from '../../types/hema.ts';
 
-type AuthMode = 'login' | 'register';
+type AuthMode = 'login' | 'register' | 'admin_setup' | 'admin_passcode';
+
+interface BootstrapStatus {
+  passcodeConfigured: boolean;
+  adminPasswordConfigured: boolean;
+  adminClaimAvailable: boolean;
+}
 
 export function AuthGate() {
-  const { signInWithGoogle, signInWithEmail, registerWithEmail, authError } =
-    useAuth();
+  const {
+    signInWithGoogle,
+    signInWithEmail,
+    claimAdminBootstrap,
+    signInWithAdminPasscode,
+    registerWithEmail,
+    authError,
+  } = useAuth();
   const [signingInGoogle, setSigningInGoogle] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [mode, setMode] = useState<AuthMode>('login');
   const [localError, setLocalError] = useState<string | null>(null);
+  const [bootstrapStatus, setBootstrapStatus] =
+    useState<BootstrapStatus | null>(null);
 
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [fullName, setFullName] = useState('');
   const [phone, setPhone] = useState('');
   const [role, setRole] = useState<UserRole>('consumer');
   const [hospitalName, setHospitalName] = useState('');
+
+  const isEmbeddedIframe =
+    typeof window !== 'undefined' && window.self !== window.top;
+
+  useEffect(() => {
+    let active = true;
+    apiRequest<BootstrapStatus>('/api/auth/bootstrap-status', {
+      method: 'GET',
+      requiresAuth: false,
+    })
+      .then((res) => {
+        if (active) setBootstrapStatus(res);
+      })
+      .catch(() => {
+        // Non-blocking: standard sign-in and registration still remain available
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const handleModeChange = (nextMode: AuthMode) => {
+    setMode(nextMode);
+    setLocalError(null);
+    setConfirmPassword('');
+  };
 
   const handleGoogleSignIn = async () => {
     setLocalError(null);
@@ -50,6 +93,15 @@ export function AuthGate() {
     try {
       if (mode === 'login') {
         await signInWithEmail(email.trim(), password);
+      } else if (mode === 'admin_setup') {
+        if (password !== confirmPassword) {
+          setLocalError('Passwords do not match.');
+          setSubmitting(false);
+          return;
+        }
+        await claimAdminBootstrap(email.trim(), password);
+      } else if (mode === 'admin_passcode') {
+        await signInWithAdminPasscode(email.trim(), password);
       } else {
         if (
           (role === 'hospital_operator' || role === 'clinician') &&
@@ -80,6 +132,10 @@ export function AuthGate() {
   };
 
   const displayError = localError || authError;
+  const showAdminSetupTab = Boolean(
+    bootstrapStatus?.adminClaimAvailable && !bootstrapStatus.passcodeConfigured,
+  );
+  const showPasscodeTab = Boolean(bootstrapStatus?.passcodeConfigured);
 
   return (
     <div className="min-h-screen bg-[#F3F6FA] dark:bg-[#0B121B] text-slate-900 dark:text-slate-100 flex flex-col lg:flex-row">
@@ -129,22 +185,43 @@ export function AuthGate() {
               <ArrowRight className="w-4 h-4" />
             </button>
 
+            {isEmbeddedIframe && (
+              <div className="rounded-lg border border-sky-200 dark:border-sky-500/30 bg-sky-50/70 dark:bg-sky-950/25 px-3 py-2.5 text-xs text-slate-700 dark:text-slate-300 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+                <span>
+                  Inside embedded preview: use Email Sign-In, Register, or{' '}
+                  {showAdminSetupTab ? 'Admin Setup' : 'your credentials'} below if your browser blocks Google popups.
+                </span>
+                <a
+                  href="/"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1 font-semibold text-[#005EB8] dark:text-sky-300 hover:underline whitespace-nowrap shrink-0"
+                >
+                  <span>Open in New Tab</span>
+                  <ExternalLink className="w-3.5 h-3.5" />
+                </a>
+              </div>
+            )}
+
             <div className="relative flex items-center justify-center">
               <div className="border-t border-[#E2E8F0] dark:border-[#1E2E42] w-full" />
               <span className="px-3 bg-white dark:bg-[#111B27] text-xs text-slate-500 dark:text-slate-400 whitespace-nowrap">
-                or sign in with account credentials
+                or sign in directly in this window
               </span>
               <div className="border-t border-[#E2E8F0] dark:border-[#1E2E42] w-full" />
             </div>
 
-            <div className="grid grid-cols-2 gap-1 p-1 rounded-lg bg-[#F1F5F9] dark:bg-[#0B121B] border border-[#D5E0EC] dark:border-[#1E2E42]">
+            <div
+              className={`grid gap-1 p-1 rounded-lg bg-[#F1F5F9] dark:bg-[#0B121B] border border-[#D5E0EC] dark:border-[#1E2E42] ${
+                showAdminSetupTab || showPasscodeTab
+                  ? 'grid-cols-3'
+                  : 'grid-cols-2'
+              }`}
+            >
               <button
                 type="button"
-                onClick={() => {
-                  setMode('login');
-                  setLocalError(null);
-                }}
-                className={`min-h-[38px] py-1.5 rounded-md text-xs font-medium transition-colors ${
+                onClick={() => handleModeChange('login')}
+                className={`min-h-[38px] py-1.5 px-2 rounded-md text-xs font-medium transition-colors ${
                   mode === 'login'
                     ? 'bg-white dark:bg-[#172436] text-slate-900 dark:text-white shadow-xs'
                     : 'text-slate-600 dark:text-slate-400'
@@ -154,11 +231,8 @@ export function AuthGate() {
               </button>
               <button
                 type="button"
-                onClick={() => {
-                  setMode('register');
-                  setLocalError(null);
-                }}
-                className={`min-h-[38px] py-1.5 rounded-md text-xs font-medium transition-colors ${
+                onClick={() => handleModeChange('register')}
+                className={`min-h-[38px] py-1.5 px-2 rounded-md text-xs font-medium transition-colors ${
                   mode === 'register'
                     ? 'bg-white dark:bg-[#172436] text-slate-900 dark:text-white shadow-xs'
                     : 'text-slate-600 dark:text-slate-400'
@@ -166,7 +240,46 @@ export function AuthGate() {
               >
                 Register Account
               </button>
+              {showAdminSetupTab && (
+                <button
+                  type="button"
+                  onClick={() => handleModeChange('admin_setup')}
+                  className={`min-h-[38px] py-1.5 px-2 rounded-md text-xs font-medium transition-colors ${
+                    mode === 'admin_setup'
+                      ? 'bg-white dark:bg-[#172436] text-slate-900 dark:text-white shadow-xs'
+                      : 'text-slate-600 dark:text-slate-400'
+                  }`}
+                >
+                  Admin Setup
+                </button>
+              )}
+              {showPasscodeTab && (
+                <button
+                  type="button"
+                  onClick={() => handleModeChange('admin_passcode')}
+                  className={`min-h-[38px] py-1.5 px-2 rounded-md text-xs font-medium transition-colors ${
+                    mode === 'admin_passcode'
+                      ? 'bg-white dark:bg-[#172436] text-slate-900 dark:text-white shadow-xs'
+                      : 'text-slate-600 dark:text-slate-400'
+                  }`}
+                >
+                  Admin Passcode
+                </button>
+              )}
             </div>
+
+            {mode === 'admin_setup' && (
+              <div className="rounded-lg border border-amber-300 dark:border-amber-500/40 bg-amber-50 dark:bg-amber-950/30 p-3 text-xs text-amber-900 dark:text-amber-200 leading-relaxed">
+                <strong>First-run administrator password setup:</strong> Enter your existing administrator email and choose a password to enable direct email sign-in inside this preview. This one-time setup locks automatically once claimed.
+              </div>
+            )}
+
+            {mode === 'admin_passcode' && (
+              <div className="rounded-lg border border-sky-200 dark:border-sky-500/30 bg-sky-50 dark:bg-sky-950/30 p-3 text-xs text-sky-900 dark:text-sky-200 leading-relaxed">
+                Enter your administrator email and the server-configured{' '}
+                <span className="font-mono">ADMIN_ACCESS_PASSCODE</span>.
+              </div>
+            )}
 
             {displayError && (
               <div
@@ -253,7 +366,11 @@ export function AuthGate() {
                 <div>
                   <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1 flex items-center gap-1">
                     <Mail className="w-3.5 h-3.5 text-slate-400" />
-                    <span>Email Address</span>
+                    <span>
+                      {mode === 'admin_setup' || mode === 'admin_passcode'
+                        ? 'Administrator Email'
+                        : 'Email Address'}
+                    </span>
                   </label>
                   <input
                     type="email"
@@ -268,7 +385,13 @@ export function AuthGate() {
                 <div>
                   <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1 flex items-center gap-1">
                     <KeyRound className="w-3.5 h-3.5 text-slate-400" />
-                    <span>Password</span>
+                    <span>
+                      {mode === 'admin_passcode'
+                        ? 'Admin Passcode'
+                        : mode === 'admin_setup'
+                          ? 'Choose Password'
+                          : 'Password'}
+                    </span>
                   </label>
                   <div className="relative">
                     <input
@@ -276,7 +399,9 @@ export function AuthGate() {
                       required
                       minLength={8}
                       autoComplete={
-                        mode === 'login' ? 'current-password' : 'new-password'
+                        mode === 'login' || mode === 'admin_passcode'
+                          ? 'current-password'
+                          : 'new-password'
                       }
                       value={password}
                       onChange={(e) => {
@@ -304,6 +429,27 @@ export function AuthGate() {
                 </div>
               </div>
 
+              {mode === 'admin_setup' && (
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                    Confirm Administrator Password
+                  </label>
+                  <input
+                    type={showPassword ? 'text' : 'password'}
+                    required
+                    minLength={8}
+                    autoComplete="new-password"
+                    value={confirmPassword}
+                    onChange={(e) => {
+                      setConfirmPassword(e.target.value);
+                      if (localError) setLocalError(null);
+                    }}
+                    placeholder="Re-enter password"
+                    className="w-full h-11 px-3 rounded-lg border border-[#CBD5E1] dark:border-[#24364D] bg-[#F8FAFC] dark:bg-[#0B121B] text-sm"
+                  />
+                </div>
+              )}
+
               <button
                 type="submit"
                 disabled={submitting || signingInGoogle}
@@ -316,6 +462,24 @@ export function AuthGate() {
                       {submitting
                         ? 'Creating Account...'
                         : 'Create Clinical Account'}
+                    </span>
+                  </>
+                ) : mode === 'admin_setup' ? (
+                  <>
+                    <ShieldCheck className="w-4 h-4 text-sky-300" />
+                    <span>
+                      {submitting
+                        ? 'Configuring Admin Access...'
+                        : 'Set Admin Password & Sign In'}
+                    </span>
+                  </>
+                ) : mode === 'admin_passcode' ? (
+                  <>
+                    <KeyRound className="w-4 h-4 text-sky-300" />
+                    <span>
+                      {submitting
+                        ? 'Verifying Passcode...'
+                        : 'Sign In with Admin Passcode'}
                     </span>
                   </>
                 ) : (

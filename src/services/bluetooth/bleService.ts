@@ -1,7 +1,9 @@
 import {
+  getBleConfigWarnings,
   getInitialBleConfig,
   STANDARD_BLE_CHARACTERISTICS,
   STANDARD_BLE_SERVICES,
+  validateBleUuid,
   type BleGattConfiguration,
 } from '../../config/bleConfig.ts';
 
@@ -115,6 +117,7 @@ class HemaBleService {
       lastError: this.lastError,
       deviceInfo: this.deviceInfo,
       config: { ...this.config },
+      configWarnings: getBleConfigWarnings(this.config),
       support: checkWebBluetoothSupport(),
     };
   }
@@ -154,8 +157,12 @@ class HemaBleService {
       STANDARD_BLE_SERVICES.heartRate,
     ];
 
-    if (this.config.customServiceUuid.trim()) {
-      optionalServices.push(this.config.customServiceUuid.trim());
+    const parsedCustomService = validateBleUuid(
+      this.config.customServiceUuid,
+      'service',
+    );
+    if (parsedCustomService.valid && parsedCustomService.normalized !== null) {
+      optionalServices.push(parsedCustomService.normalized);
     }
 
     try {
@@ -163,8 +170,8 @@ class HemaBleService {
       if (this.config.deviceNamePrefix.trim()) {
         filters.push({ namePrefix: this.config.deviceNamePrefix.trim() });
       }
-      if (this.config.customServiceUuid.trim()) {
-        filters.push({ services: [this.config.customServiceUuid.trim()] });
+      if (parsedCustomService.valid && parsedCustomService.normalized !== null) {
+        filters.push({ services: [parsedCustomService.normalized] });
       }
 
       const requestOptions =
@@ -283,18 +290,21 @@ class HemaBleService {
   }
 
   private async subscribeKnownCharacteristics(server: any) {
-    // 1. Custom ESP32 Service if configured
+    // 1. Custom ESP32 Service if configured with valid Web Bluetooth UUIDs
+    const parsedSvc = validateBleUuid(this.config.customServiceUuid, 'service');
+    const parsedMeasChar = validateBleUuid(
+      this.config.measurementCharacteristicUuid,
+      'characteristic',
+    );
     if (
-      this.config.customServiceUuid.trim() &&
-      this.config.measurementCharacteristicUuid.trim()
+      parsedSvc.valid &&
+      parsedSvc.normalized !== null &&
+      parsedMeasChar.valid &&
+      parsedMeasChar.normalized !== null
     ) {
       try {
-        const svc = await server.getPrimaryService(
-          this.config.customServiceUuid.trim(),
-        );
-        const char = await svc.getCharacteristic(
-          this.config.measurementCharacteristicUuid.trim(),
-        );
+        const svc = await server.getPrimaryService(parsedSvc.normalized);
+        const char = await svc.getCharacteristic(parsedMeasChar.normalized);
         await char.startNotifications();
         char.addEventListener('characteristicvaluechanged', (ev: any) => {
           const view: DataView = ev.target.value;
@@ -396,18 +406,21 @@ class HemaBleService {
     if (!this.server?.connected) {
       throw new Error('No active BLE connection to Hema Nexus device.');
     }
+    const parsedSvc = validateBleUuid(this.config.customServiceUuid, 'service');
+    const parsedCtrl = validateBleUuid(
+      this.config.controlCharacteristicUuid,
+      'characteristic',
+    );
     if (
-      !this.config.customServiceUuid.trim() ||
-      !this.config.controlCharacteristicUuid.trim()
+      !parsedSvc.valid ||
+      parsedSvc.normalized === null ||
+      !parsedCtrl.valid ||
+      parsedCtrl.normalized === null
     ) {
       return false;
     }
-    const svc = await this.server.getPrimaryService(
-      this.config.customServiceUuid.trim(),
-    );
-    const char = await svc.getCharacteristic(
-      this.config.controlCharacteristicUuid.trim(),
-    );
+    const svc = await this.server.getPrimaryService(parsedSvc.normalized);
+    const char = await svc.getCharacteristic(parsedCtrl.normalized);
     const payload = new TextEncoder().encode(
       JSON.stringify({ cmd: 'START_TEST', testType: testSlug }),
     );

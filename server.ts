@@ -1621,11 +1621,7 @@ async function startServer() {
   });
 }
 
-if (process.env.VERCEL !== '1') {
-  startServer().catch((err) => {
-    console.error('Failed to start Hema Nexus server:', err);
-    process.exit(1);
-  });
-}
-
-export default app;
+startServer().catch((err) => {
+  console.error('Failed to start Hema Nexus server:', err);
+  process.exit(1);
+});
