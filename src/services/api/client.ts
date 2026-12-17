@@ -51,6 +51,7 @@ export async function apiRequest<T>(
     body?: unknown;
     requiresAuth?: boolean;
     retrySafe?: boolean;
+    timeoutMs?: number;
   } = {},
 ): Promise<T> {
   const {
@@ -58,6 +59,7 @@ export async function apiRequest<T>(
     body,
     requiresAuth = true,
     retrySafe = method === 'GET',
+    timeoutMs = 15000,
   } = options;
 
   const headers: Record<string, string> = {
@@ -84,11 +86,15 @@ export async function apiRequest<T>(
 
   for (let attempt = 0; attempt < maxAttempts; attempt++) {
     try {
-      const response = await fetchWithTimeout(path, {
-        method,
-        headers,
-        body: body !== undefined ? JSON.stringify(body) : undefined,
-      });
+      const response = await fetchWithTimeout(
+        path,
+        {
+          method,
+          headers,
+          body: body !== undefined ? JSON.stringify(body) : undefined,
+        },
+        timeoutMs,
+      );
 
       const contentType = response.headers.get('content-type') || '';
       const payload = contentType.includes('application/json')
@@ -124,4 +130,29 @@ export async function apiRequest<T>(
   throw lastErr instanceof Error
     ? lastErr
     : new ApiError('Unexpected request failure.', 500, false);
+}
+
+export async function apiRequestText(path: string): Promise<string> {
+  const headers: Record<string, string> = {};
+  if (!activeTokenGetter) {
+    throw new ApiError('Authentication provider not initialized.', 401, false);
+  }
+  const token = await activeTokenGetter();
+  if (!token) {
+    throw new ApiError('Your session has expired. Please sign in again.', 401, false);
+  }
+  headers.Authorization = `Bearer ${token}`;
+
+  const response = await fetchWithTimeout(path, { method: 'GET', headers });
+  if (!response.ok) {
+    const contentType = response.headers.get('content-type') || '';
+    const errPayload = contentType.includes('application/json')
+      ? await response.json().catch(() => null)
+      : null;
+    const msg =
+      (errPayload && typeof errPayload.error === 'string' && errPayload.error) ||
+      `Export failed with status ${response.status}`;
+    throw new ApiError(msg, response.status, false);
+  }
+  return response.text();
 }

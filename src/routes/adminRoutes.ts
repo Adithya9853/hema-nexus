@@ -107,12 +107,23 @@ adminRouter.patch('/users/:uid', async (req: AuthRequest, res: Response) => {
       return;
     }
 
+    const validRoles: readonly string[] = [
+      'consumer',
+      'patient',
+      'hospital_admin',
+      'doctor',
+      'nurse',
+      'lab_technician',
+      'hospital_operator',
+      'clinician',
+      'medical_centre_admin',
+      'diagnostic_operator',
+      'admin',
+    ];
+
     if (
       req.body?.role !== undefined &&
-      req.body.role !== 'consumer' &&
-      req.body.role !== 'hospital_operator' &&
-      req.body.role !== 'clinician' &&
-      req.body.role !== 'admin'
+      (typeof req.body.role !== 'string' || !validRoles.includes(req.body.role))
     ) {
       res.status(400).json({ error: 'Invalid role value.' });
       return;
@@ -129,11 +140,8 @@ adminRouter.patch('/users/:uid', async (req: AuthRequest, res: Response) => {
     }
 
     const role: UserRole | undefined =
-      req.body?.role === 'consumer' ||
-      req.body?.role === 'hospital_operator' ||
-      req.body?.role === 'clinician' ||
-      req.body?.role === 'admin'
-        ? req.body.role
+      typeof req.body?.role === 'string' && validRoles.includes(req.body.role)
+        ? (req.body.role as UserRole)
         : undefined;
 
     const accountStatus: AccountStatus | undefined =

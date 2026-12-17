@@ -17,15 +17,36 @@ import type {
   DataSourceType,
   DeviceEventRecord,
   DeviceRecord,
+  DiagnosticVerificationEventRecord,
+  FacilityConsumableRecord,
+  FacilityDirectoryItem,
+  FacilityOverviewMetrics,
+  FacilityQueueItem,
+  FacilityType,
+  FastingStatus,
   HospitalRecord,
+  IntegrityStatus,
   MeasurementRecord,
   NotificationRecord,
+  PatientQrScanResult,
+  PatientQrTokenRecord,
   PatientRecord,
+  PatientShareLinkRecord,
   QueuedMeasurementPayload,
   ReportRecord,
+  ResultPassportRecord,
+  StripBatchRecord,
+  StripProfileRecord,
   TestSessionRecord,
   TestTypeRecord,
+  UserProfile,
+  UserRole,
 } from '../types/hema.ts';
+import {
+  isAnyStaffRole,
+  resolveDashboardWorkspace,
+  type DashboardWorkspace,
+} from '../utils/rbac.ts';
 import { useAuth } from './AuthContext.tsx';
 
 interface HemaDataContextValue {
@@ -39,17 +60,38 @@ interface HemaDataContextValue {
   reports: ReportRecord[];
   notifications: NotificationRecord[];
   auditLogs: AuditLogRecord[];
+  stripProfiles: StripProfileRecord[];
+  stripBatches: StripBatchRecord[];
+  verificationEvents: DiagnosticVerificationEventRecord[];
+  passports: ResultPassportRecord[];
   queuedMeasurements: QueuedMeasurementPayload[];
+  qrToken: PatientQrTokenRecord | null;
+  patientShares: PatientShareLinkRecord[];
+  facilitiesDirectory: FacilityDirectoryItem[];
+  facilityOverview: FacilityOverviewMetrics | null;
+  facilityStaff: UserProfile[];
+  facilityQueue: FacilityQueueItem[];
+  facilityConsumables: FacilityConsumableRecord[];
+  activeFacility: HospitalRecord | null;
+  workspaceMode: DashboardWorkspace;
+  previewWorkspace: DashboardWorkspace | null;
+  setPreviewWorkspace: (workspace: DashboardWorkspace | null) => void;
+  isTestAuthorizedForFacility: (testSlug: string) => boolean;
   loading: boolean;
   error: string | null;
   backendHealthy: boolean | null;
   refreshAll: () => Promise<void>;
+  refreshFacilityData: () => Promise<void>;
   registerHospital: (payload: {
     name: string;
+    facilityType?: FacilityType;
     address?: string | null;
     contactEmail?: string | null;
     contactPhone?: string | null;
     registrationNumber?: string | null;
+    authorizedTestSlugs?: string[] | null;
+    staffQualificationVerified?: boolean;
+    facilityNotes?: string | null;
   }) => Promise<HospitalRecord>;
   registerDevice: (payload: {
     deviceName: string;
@@ -57,7 +99,9 @@ interface HemaDataContextValue {
     deviceModel?: string | null;
     firmwareVersion?: string | null;
     hardwareRevision?: string | null;
-    connectionType?: 'ble' | 'simulated';
+    connectionType?: 'ble' | 'simulated' | 'raspberry_pi';
+    transportType?: 'ble' | 'simulated' | 'raspberry_pi';
+    gatewayEndpoint?: string | null;
   }) => Promise<DeviceRecord>;
   updateDeviceStatus: (
     id: number,
@@ -73,7 +117,7 @@ interface HemaDataContextValue {
     deviceId: number,
     payload: {
       eventType: DeviceEventRecord['eventType'];
-      connectionMode: 'ble' | 'simulated';
+      connectionMode: 'ble' | 'simulated' | 'raspberry_pi';
       errorCode?: string | null;
       message: string;
     },
@@ -112,7 +156,7 @@ interface HemaDataContextValue {
   createTestSession: (payload: {
     patientRecordId?: number | null;
     deviceId?: number | null;
-    testMode: 'simulated' | 'real' | 'manual';
+    testMode: 'simulated' | 'real' | 'manual' | 'raspberry_pi';
     selectedParameters: string[];
   }) => Promise<TestSessionRecord>;
   updateTestSession: (
@@ -120,6 +164,9 @@ interface HemaDataContextValue {
     patch: {
       sessionStatus?: TestSessionRecord['sessionStatus'];
       completionStatus?: TestSessionRecord['completionStatus'];
+      queueStatus?: TestSessionRecord['queueStatus'];
+      visitType?: TestSessionRecord['visitType'];
+      markReviewed?: boolean;
       errorDetails?: string | null;
     },
   ) => Promise<TestSessionRecord>;
@@ -132,6 +179,10 @@ interface HemaDataContextValue {
     deviceId?: number | null;
     patientRecordId?: number | null;
     sessionId?: number | null;
+    stripBatchId?: number | null;
+    fastingStatus?: FastingStatus | string | null;
+    integrityEventId?: number | null;
+    verificationStatus?: IntegrityStatus | string;
     notes?: string | null;
     rawPacketHex?: string | null;
     explicitIdempotencyKey?: string | null;
@@ -139,6 +190,7 @@ interface HemaDataContextValue {
     simulateNetworkInterruption?: boolean;
   }) => Promise<{
     saved: MeasurementRecord | null;
+    passport?: ResultPassportRecord | null;
     queued: boolean;
     deduplicated: boolean;
   }>;
@@ -160,6 +212,115 @@ interface HemaDataContextValue {
     entityId?: string | number | null;
     details?: Record<string, unknown>;
   }) => Promise<void>;
+  createStripBatch: (payload: {
+    stripProfileId: number;
+    lotNumber: string;
+    expiryDate: string;
+    qcStatus?: 'passed' | 'pending' | 'failed';
+    storageCondition?: string | null;
+    maxUses?: number;
+    slope?: number;
+    offset?: number;
+    lotFactor?: number;
+    notes?: string;
+    damageReported?: boolean;
+  }) => Promise<StripBatchRecord>;
+  updateStripBatch: (
+    id: number,
+    patch: { qcStatus?: 'passed' | 'pending' | 'failed'; damageReported?: boolean },
+  ) => Promise<StripBatchRecord>;
+  verifyStripBarcode: (payload: {
+    barcodePayload: string;
+    testSlug?: string;
+    readerModel?: string;
+  }) => Promise<{
+    valid: boolean;
+    reason?: string;
+    profile: StripProfileRecord | null;
+    batch: StripBatchRecord | null;
+    parsedLot?: string | null;
+    parsedExpiry?: string | null;
+    errors?: string[];
+    warnings?: string[];
+    scannerMethodNote?: string;
+  }>;
+  recordIntegrityEvent: (payload: {
+    testSlug: string;
+    dataSource: string;
+    isSimulated?: boolean;
+    overallStatus: IntegrityStatus;
+    stageSummary: Record<string, unknown>;
+    failureReasons?: string[];
+    sessionId?: number | null;
+    measurementId?: number | null;
+    deviceId?: number | null;
+    stripBatchId?: number | null;
+    retestOfEventId?: number | null;
+    releasedToHistory?: boolean;
+  }) => Promise<DiagnosticVerificationEventRecord>;
+  fetchPassport: (codeOrMeasurementId: string | number) => Promise<{
+    passport: ResultPassportRecord;
+    integrityVerified: boolean;
+    recomputedDigest: string;
+  }>;
+  backfillPassport: (measurementId: number) => Promise<ResultPassportRecord>;
+  rotateMyQrToken: () => Promise<PatientQrTokenRecord>;
+  revokeMyQrToken: () => Promise<void>;
+  mintFacilityPatientQr: (patientRecordId: number) => Promise<PatientQrTokenRecord>;
+  scanPatientQr: (qrPayload: string) => Promise<PatientQrScanResult>;
+  createPatientShare: (payload: {
+    facilityId?: number | null;
+    recipientEmail?: string | null;
+    accessScope?: 'full_diagnostic' | 'reports_only';
+    expiresInDays?: number | null;
+    notes?: string | null;
+  }) => Promise<PatientShareLinkRecord>;
+  revokePatientShare: (id: number) => Promise<void>;
+  addFacilityStaffMember: (payload: {
+    email: string;
+    fullName: string;
+    password: string;
+    role: UserRole;
+    phone?: string | null;
+    hospitalId?: number | null;
+  }) => Promise<UserProfile>;
+  updateFacilityStaffMember: (
+    uid: string,
+    patch: { role?: UserRole; accountStatus?: 'active' | 'suspended' | 'pending' },
+  ) => Promise<UserProfile>;
+  registerWalkInPatient: (payload: {
+    patientRecordId?: number | null;
+    fullName?: string;
+    phone?: string | null;
+    sex?: string | null;
+    dateOfBirth?: string | null;
+    notes?: string | null;
+    selectedParameters: string[];
+    testMode?: 'simulated' | 'real' | 'manual';
+  }) => Promise<{ patient: PatientRecord; session: TestSessionRecord }>;
+  createFacilityConsumable: (payload: {
+    itemName: string;
+    category?: FacilityConsumableRecord['category'];
+    stripProfileId?: number | null;
+    lotNumber?: string | null;
+    quantityOnHand: number;
+    reorderLevel?: number;
+    unit?: string;
+    expiryDate?: string | null;
+    notes?: string | null;
+  }) => Promise<FacilityConsumableRecord>;
+  updateFacilityConsumable: (
+    id: number,
+    patch: Partial<{
+      itemName: string;
+      quantityOnHand: number;
+      reorderLevel: number;
+      lotNumber: string | null;
+      expiryDate: string | null;
+      notes: string | null;
+    }>,
+  ) => Promise<FacilityConsumableRecord>;
+  removeFacilityConsumable: (id: number) => Promise<void>;
 }
 
 const HemaDataContext = createContext<HemaDataContextValue | null>(null);
@@ -178,12 +339,76 @@ export function HemaDataProvider({ children }: { children: React.ReactNode }) {
   const [reports, setReports] = useState<ReportRecord[]>([]);
   const [notifications, setNotifications] = useState<NotificationRecord[]>([]);
   const [auditLogs, setAuditLogs] = useState<AuditLogRecord[]>([]);
+  const [stripProfiles, setStripProfiles] = useState<StripProfileRecord[]>([]);
+  const [stripBatches, setStripBatches] = useState<StripBatchRecord[]>([]);
+  const [verificationEvents, setVerificationEvents] = useState<
+    DiagnosticVerificationEventRecord[]
+  >([]);
+  const [passports, setPassports] = useState<ResultPassportRecord[]>([]);
   const [queuedMeasurements, setQueuedMeasurements] = useState<
     QueuedMeasurementPayload[]
   >([]);
+  const [qrToken, setQrToken] = useState<PatientQrTokenRecord | null>(null);
+  const [patientShares, setPatientShares] = useState<PatientShareLinkRecord[]>(
+    [],
+  );
+  const [facilitiesDirectory, setFacilitiesDirectory] = useState<
+    FacilityDirectoryItem[]
+  >([]);
+  const [facilityOverview, setFacilityOverview] =
+    useState<FacilityOverviewMetrics | null>(null);
+  const [facilityStaff, setFacilityStaff] = useState<UserProfile[]>([]);
+  const [facilityQueue, setFacilityQueue] = useState<FacilityQueueItem[]>([]);
+  const [facilityConsumables, setFacilityConsumables] = useState<
+    FacilityConsumableRecord[]
+  >([]);
+  const [previewWorkspace, setPreviewWorkspaceState] =
+    useState<DashboardWorkspace | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [backendHealthy, setBackendHealthy] = useState<boolean | null>(null);
+
+  const activeFacility =
+    facilityOverview?.facility ??
+    hospitals.find((h) => h.id === profile?.hospitalId) ??
+    hospitals[0] ??
+    null;
+
+  const baseWorkspace = resolveDashboardWorkspace(
+    profile?.role,
+    activeFacility?.facilityType ?? null,
+  );
+  const workspaceMode: DashboardWorkspace =
+    profile?.role === 'admin' && previewWorkspace
+      ? previewWorkspace
+      : baseWorkspace;
+
+  const setPreviewWorkspace = useCallback(
+    (workspace: DashboardWorkspace | null) => {
+      if (profile?.role === 'admin') {
+        setPreviewWorkspaceState(workspace);
+      } else {
+        setPreviewWorkspaceState(null);
+      }
+    },
+    [profile?.role],
+  );
+
+  const isTestAuthorizedForFacility = useCallback(
+    (testSlug: string) => {
+      if (!isAnyStaffRole(profile?.role)) return true;
+      if (!activeFacility) return true;
+      if (!activeFacility.staffQualificationVerified) return false;
+      if (
+        Array.isArray(activeFacility.authorizedTestSlugs) &&
+        activeFacility.authorizedTestSlugs.length > 0
+      ) {
+        return activeFacility.authorizedTestSlugs.includes(testSlug);
+      }
+      return true;
+    },
+    [profile?.role, activeFacility],
+  );
 
   const loadCatalogAndHealth = useCallback(async () => {
     try {
@@ -201,6 +426,34 @@ export function HemaDataProvider({ children }: { children: React.ReactNode }) {
     }
   }, []);
 
+  const refreshFacilityData = useCallback(async () => {
+    if (!isAuthenticated || !activeUid || !isAnyStaffRole(profile?.role)) {
+      return;
+    }
+    try {
+      const [ovRes, staffRes, queueRes, consRes] = await Promise.all([
+        apiRequest<{ overview: FacilityOverviewMetrics }>(
+          '/api/facility/overview',
+        ).catch(() => null),
+        apiRequest<{ staff: UserProfile[] }>('/api/facility/staff').catch(
+          () => null,
+        ),
+        apiRequest<{ queue: FacilityQueueItem[] }>('/api/facility/queue').catch(
+          () => null,
+        ),
+        apiRequest<{ consumables: FacilityConsumableRecord[] }>(
+          '/api/facility/consumables',
+        ).catch(() => null),
+      ]);
+      if (ovRes) setFacilityOverview(ovRes.overview);
+      if (staffRes) setFacilityStaff(staffRes.staff);
+      if (queueRes) setFacilityQueue(queueRes.queue);
+      if (consRes) setFacilityConsumables(consRes.consumables);
+    } catch {
+      // Non-blocking incremental facility refresh
+    }
+  }, [isAuthenticated, activeUid, profile?.role]);
+
   const refreshAll = useCallback(async () => {
     setLoading(true);
     setError(null);
@@ -216,9 +469,23 @@ export function HemaDataProvider({ children }: { children: React.ReactNode }) {
         setReports([]);
         setNotifications([]);
         setAuditLogs([]);
+        setStripProfiles([]);
+        setStripBatches([]);
+        setVerificationEvents([]);
+        setPassports([]);
         setQueuedMeasurements([]);
+        setQrToken(null);
+        setPatientShares([]);
+        setFacilitiesDirectory([]);
+        setFacilityOverview(null);
+        setFacilityStaff([]);
+        setFacilityQueue([]);
+        setFacilityConsumables([]);
+        setPreviewWorkspaceState(null);
         return;
       }
+
+      const staffAccount = isAnyStaffRole(profile?.role);
 
       const [
         hospRes,
@@ -230,6 +497,17 @@ export function HemaDataProvider({ children }: { children: React.ReactNode }) {
         repRes,
         notifRes,
         auditRes,
+        stripProfRes,
+        stripBatchRes,
+        verifRes,
+        passportRes,
+        qrRes,
+        sharesRes,
+        dirRes,
+        facOvRes,
+        facStaffRes,
+        facQueueRes,
+        facConsRes,
       ] = await Promise.all([
         apiRequest<{ hospitals: HospitalRecord[] }>('/api/hospitals'),
         apiRequest<{ devices: DeviceRecord[] }>('/api/devices'),
@@ -244,6 +522,47 @@ export function HemaDataProvider({ children }: { children: React.ReactNode }) {
           '/api/notifications',
         ),
         apiRequest<{ auditLogs: AuditLogRecord[] }>('/api/audit-logs'),
+        apiRequest<{ profiles: StripProfileRecord[] }>('/api/strips/profiles').catch(
+          () => ({ profiles: [] }),
+        ),
+        apiRequest<{ batches: StripBatchRecord[] }>('/api/strips/batches').catch(
+          () => ({ batches: [] }),
+        ),
+        apiRequest<{ events: DiagnosticVerificationEventRecord[] }>(
+          '/api/integrity/events',
+        ).catch(() => ({ events: [] })),
+        apiRequest<{ passports: ResultPassportRecord[] }>('/api/passports').catch(
+          () => ({ passports: [] }),
+        ),
+        apiRequest<{ qrToken: PatientQrTokenRecord | null }>('/api/qr/my-token').catch(
+          () => ({ qrToken: null }),
+        ),
+        apiRequest<{ shares: PatientShareLinkRecord[] }>('/api/patient/shares').catch(
+          () => ({ shares: [] }),
+        ),
+        apiRequest<{ facilities: FacilityDirectoryItem[] }>(
+          '/api/facilities/directory',
+        ).catch(() => ({ facilities: [] })),
+        staffAccount
+          ? apiRequest<{ overview: FacilityOverviewMetrics | null }>(
+              '/api/facility/overview',
+            ).catch(() => ({ overview: null }))
+          : Promise.resolve({ overview: null }),
+        staffAccount
+          ? apiRequest<{ staff: UserProfile[] }>('/api/facility/staff').catch(
+              () => ({ staff: [] }),
+            )
+          : Promise.resolve({ staff: [] }),
+        staffAccount
+          ? apiRequest<{ queue: FacilityQueueItem[] }>('/api/facility/queue').catch(
+              () => ({ queue: [] }),
+            )
+          : Promise.resolve({ queue: [] }),
+        staffAccount
+          ? apiRequest<{ consumables: FacilityConsumableRecord[] }>(
+              '/api/facility/consumables',
+            ).catch(() => ({ consumables: [] }))
+          : Promise.resolve({ consumables: [] }),
       ]);
 
       setHospitals(hospRes.hospitals);
@@ -255,6 +574,17 @@ export function HemaDataProvider({ children }: { children: React.ReactNode }) {
       setReports(repRes.reports);
       setNotifications(notifRes.notifications);
       setAuditLogs(auditRes.auditLogs);
+      setStripProfiles(stripProfRes.profiles);
+      setStripBatches(stripBatchRes.batches);
+      setVerificationEvents(verifRes.events);
+      setPassports(passportRes.passports);
+      setQrToken(qrRes.qrToken);
+      setPatientShares(sharesRes.shares);
+      setFacilitiesDirectory(dirRes.facilities);
+      setFacilityOverview(facOvRes.overview);
+      setFacilityStaff(facStaffRes.staff);
+      setFacilityQueue(facQueueRes.queue);
+      setFacilityConsumables(facConsRes.consumables);
       setQueuedMeasurements(getQueuedMeasurements(activeUid));
     } catch (err) {
       setError(
@@ -265,7 +595,7 @@ export function HemaDataProvider({ children }: { children: React.ReactNode }) {
     } finally {
       setLoading(false);
     }
-  }, [isAuthenticated, activeUid, loadCatalogAndHealth]);
+  }, [isAuthenticated, activeUid, profile?.role, loadCatalogAndHealth]);
 
   useEffect(() => {
     void refreshAll();
@@ -274,18 +604,31 @@ export function HemaDataProvider({ children }: { children: React.ReactNode }) {
   const refreshMeasurementActivity = useCallback(async () => {
     if (!isAuthenticated || !activeUid) return;
     try {
-      const [measRes, notifRes, auditRes] = await Promise.all([
-        apiRequest<{ measurements: MeasurementRecord[] }>(
-          '/api/measurements?limit=350',
-        ),
-        apiRequest<{ notifications: NotificationRecord[] }>(
-          '/api/notifications',
-        ),
-        apiRequest<{ auditLogs: AuditLogRecord[] }>('/api/audit-logs'),
-      ]);
+      const [measRes, notifRes, auditRes, passportRes, verifRes, batchRes] =
+        await Promise.all([
+          apiRequest<{ measurements: MeasurementRecord[] }>(
+            '/api/measurements?limit=350',
+          ),
+          apiRequest<{ notifications: NotificationRecord[] }>(
+            '/api/notifications',
+          ),
+          apiRequest<{ auditLogs: AuditLogRecord[] }>('/api/audit-logs'),
+          apiRequest<{ passports: ResultPassportRecord[] }>('/api/passports').catch(
+            () => null,
+          ),
+          apiRequest<{ events: DiagnosticVerificationEventRecord[] }>(
+            '/api/integrity/events',
+          ).catch(() => null),
+          apiRequest<{ batches: StripBatchRecord[] }>('/api/strips/batches').catch(
+            () => null,
+          ),
+        ]);
       setMeasurements(measRes.measurements);
       setNotifications(notifRes.notifications);
       setAuditLogs(auditRes.auditLogs);
+      if (passportRes) setPassports(passportRes.passports);
+      if (verifRes) setVerificationEvents(verifRes.events);
+      if (batchRes) setStripBatches(batchRes.batches);
     } catch {
       // Fallback gracefully if incremental refresh hits a transient failure
     }
@@ -294,10 +637,14 @@ export function HemaDataProvider({ children }: { children: React.ReactNode }) {
   const registerHospital = useCallback(
     async (payload: {
       name: string;
+      facilityType?: FacilityType;
       address?: string | null;
       contactEmail?: string | null;
       contactPhone?: string | null;
       registrationNumber?: string | null;
+      authorizedTestSlugs?: string[] | null;
+      staffQualificationVerified?: boolean;
+      facilityNotes?: string | null;
     }) => {
       const res = await apiRequest<{ hospital: HospitalRecord }>(
         '/api/hospitals',
@@ -319,7 +666,9 @@ export function HemaDataProvider({ children }: { children: React.ReactNode }) {
       deviceModel?: string | null;
       firmwareVersion?: string | null;
       hardwareRevision?: string | null;
-      connectionType?: 'ble' | 'simulated';
+      connectionType?: 'ble' | 'simulated' | 'raspberry_pi';
+      transportType?: 'ble' | 'simulated' | 'raspberry_pi';
+      gatewayEndpoint?: string | null;
     }) => {
       const res = await apiRequest<{ device: DeviceRecord }>('/api/devices', {
         method: 'POST',
@@ -370,7 +719,7 @@ export function HemaDataProvider({ children }: { children: React.ReactNode }) {
       deviceId: number,
       payload: {
         eventType: DeviceEventRecord['eventType'];
-        connectionMode: 'ble' | 'simulated';
+        connectionMode: 'ble' | 'simulated' | 'raspberry_pi';
         errorCode?: string | null;
         message: string;
       },
@@ -468,7 +817,7 @@ export function HemaDataProvider({ children }: { children: React.ReactNode }) {
     async (payload: {
       patientRecordId?: number | null;
       deviceId?: number | null;
-      testMode: 'simulated' | 'real' | 'manual';
+      testMode: 'simulated' | 'real' | 'manual' | 'raspberry_pi';
       selectedParameters: string[];
     }) => {
       const res = await apiRequest<{ testSession: TestSessionRecord }>(
@@ -490,6 +839,9 @@ export function HemaDataProvider({ children }: { children: React.ReactNode }) {
       patch: {
         sessionStatus?: TestSessionRecord['sessionStatus'];
         completionStatus?: TestSessionRecord['completionStatus'];
+        queueStatus?: TestSessionRecord['queueStatus'];
+        visitType?: TestSessionRecord['visitType'];
+        markReviewed?: boolean;
         errorDetails?: string | null;
       },
     ) => {
@@ -503,9 +855,10 @@ export function HemaDataProvider({ children }: { children: React.ReactNode }) {
       setTestSessions((prev) =>
         prev.map((s) => (s.id === id ? res.testSession : s)),
       );
+      void refreshFacilityData();
       return res.testSession;
     },
-    [],
+    [refreshFacilityData],
   );
 
   const logAuditEvent = useCallback(
@@ -542,6 +895,10 @@ export function HemaDataProvider({ children }: { children: React.ReactNode }) {
       deviceId?: number | null;
       patientRecordId?: number | null;
       sessionId?: number | null;
+      stripBatchId?: number | null;
+      fastingStatus?: FastingStatus | string | null;
+      integrityEventId?: number | null;
+      verificationStatus?: IntegrityStatus | string;
       notes?: string | null;
       rawPacketHex?: string | null;
       explicitIdempotencyKey?: string | null;
@@ -564,6 +921,10 @@ export function HemaDataProvider({ children }: { children: React.ReactNode }) {
         deviceId: payload.deviceId ?? null,
         patientRecordId: payload.patientRecordId ?? null,
         sessionId: payload.sessionId ?? null,
+        stripBatchId: payload.stripBatchId ?? null,
+        fastingStatus: payload.fastingStatus ?? null,
+        integrityEventId: payload.integrityEventId ?? null,
+        verificationStatus: payload.verificationStatus ?? undefined,
         idempotencyKey,
         notes: payload.notes ?? null,
         rawPacketHex: payload.rawPacketHex ?? null,
@@ -590,12 +951,13 @@ export function HemaDataProvider({ children }: { children: React.ReactNode }) {
           entityType: 'measurement',
           details: { testType: body.testType, queued: true },
         });
-        return { saved: null, queued: true, deduplicated: false };
+        return { saved: null, passport: null, queued: true, deduplicated: false };
       }
 
       try {
         const res = await apiRequest<{
           measurement: MeasurementRecord;
+          passport?: ResultPassportRecord | null;
           deduplicated?: boolean;
         }>('/api/measurements', {
           method: 'POST',
@@ -605,6 +967,7 @@ export function HemaDataProvider({ children }: { children: React.ReactNode }) {
         await refreshMeasurementActivity();
         return {
           saved: res.measurement,
+          passport: res.passport ?? null,
           queued: false,
           deduplicated: Boolean(res.deduplicated),
         };
@@ -630,7 +993,7 @@ export function HemaDataProvider({ children }: { children: React.ReactNode }) {
             rawPacketHex: body.rawPacketHex,
           });
           setQueuedMeasurements(getQueuedMeasurements(activeUid));
-          return { saved: null, queued: true, deduplicated: false };
+          return { saved: null, passport: null, queued: true, deduplicated: false };
         }
         throw err;
       }
@@ -722,6 +1085,312 @@ export function HemaDataProvider({ children }: { children: React.ReactNode }) {
     setNotifications((prev) => prev.map((n) => ({ ...n, isRead: true })));
   }, []);
 
+  const createStripBatch = useCallback(
+    async (payload: {
+      stripProfileId: number;
+      lotNumber: string;
+      expiryDate: string;
+      qcStatus?: 'passed' | 'pending' | 'failed';
+      storageCondition?: string | null;
+      maxUses?: number;
+      slope?: number;
+      offset?: number;
+      lotFactor?: number;
+      notes?: string;
+      damageReported?: boolean;
+    }) => {
+      const res = await apiRequest<{ batch: StripBatchRecord }>(
+        '/api/strips/batches',
+        {
+          method: 'POST',
+          body: payload,
+        },
+      );
+      setStripBatches((prev) => [res.batch, ...prev]);
+      return res.batch;
+    },
+    [],
+  );
+
+  const updateStripBatch = useCallback(
+    async (
+      id: number,
+      patch: { qcStatus?: 'passed' | 'pending' | 'failed'; damageReported?: boolean },
+    ) => {
+      const res = await apiRequest<{ batch: StripBatchRecord }>(
+        `/api/strips/batches/${id}`,
+        {
+          method: 'PATCH',
+          body: patch,
+        },
+      );
+      setStripBatches((prev) =>
+        prev.map((b) => (b.id === id ? { ...b, ...res.batch } : b)),
+      );
+      return res.batch;
+    },
+    [],
+  );
+
+  const verifyStripBarcode = useCallback(
+    async (payload: {
+      barcodePayload: string;
+      testSlug?: string;
+      readerModel?: string;
+    }) => {
+      return apiRequest<{
+        valid: boolean;
+        reason?: string;
+        profile: StripProfileRecord | null;
+        batch: StripBatchRecord | null;
+        parsedLot?: string | null;
+        parsedExpiry?: string | null;
+        errors?: string[];
+        warnings?: string[];
+        scannerMethodNote?: string;
+      }>('/api/strips/verify-barcode', {
+        method: 'POST',
+        body: payload,
+      });
+    },
+    [],
+  );
+
+  const recordIntegrityEvent = useCallback(
+    async (payload: {
+      testSlug: string;
+      dataSource: string;
+      isSimulated?: boolean;
+      overallStatus: IntegrityStatus;
+      stageSummary: Record<string, unknown>;
+      failureReasons?: string[];
+      sessionId?: number | null;
+      measurementId?: number | null;
+      deviceId?: number | null;
+      stripBatchId?: number | null;
+      retestOfEventId?: number | null;
+      releasedToHistory?: boolean;
+    }) => {
+      const res = await apiRequest<{
+        event: DiagnosticVerificationEventRecord;
+      }>('/api/integrity/events', {
+        method: 'POST',
+        body: payload,
+      });
+      setVerificationEvents((prev) => [res.event, ...prev]);
+      return res.event;
+    },
+    [],
+  );
+
+  const fetchPassport = useCallback(
+    async (codeOrMeasurementId: string | number) => {
+      return apiRequest<{
+        passport: ResultPassportRecord;
+        integrityVerified: boolean;
+        recomputedDigest: string;
+      }>(`/api/passports/${encodeURIComponent(String(codeOrMeasurementId))}`);
+    },
+    [],
+  );
+
+  const backfillPassport = useCallback(async (measurementId: number) => {
+    const res = await apiRequest<{ passport: ResultPassportRecord }>(
+      `/api/passports/backfill/${measurementId}`,
+      { method: 'POST' },
+    );
+    setPassports((prev) => {
+      const filtered = prev.filter((p) => p.id !== res.passport.id);
+      return [res.passport, ...filtered];
+    });
+    return res.passport;
+  }, []);
+
+  const rotateMyQrToken = useCallback(async () => {
+    const res = await apiRequest<{ qrToken: PatientQrTokenRecord }>(
+      '/api/qr/my-token/rotate',
+      { method: 'POST' },
+    );
+    setQrToken(res.qrToken);
+    return res.qrToken;
+  }, []);
+
+  const revokeMyQrToken = useCallback(async () => {
+    await apiRequest('/api/qr/my-token/revoke', { method: 'POST' });
+    setQrToken((prev) => (prev ? { ...prev, status: 'revoked' } : null));
+  }, []);
+
+  const mintFacilityPatientQr = useCallback(async (patientRecordId: number) => {
+    const res = await apiRequest<{ qrToken: PatientQrTokenRecord }>(
+      '/api/qr/facility-token',
+      { method: 'POST', body: { patientRecordId } },
+    );
+    return res.qrToken;
+  }, []);
+
+  const scanPatientQr = useCallback(
+    async (qrPayload: string) => {
+      const res = await apiRequest<PatientQrScanResult>('/api/qr/scan', {
+        method: 'POST',
+        body: { qrPayload },
+      });
+      await refreshAll();
+      return res;
+    },
+    [refreshAll],
+  );
+
+  const createPatientShare = useCallback(
+    async (payload: {
+      facilityId?: number | null;
+      recipientEmail?: string | null;
+      accessScope?: 'full_diagnostic' | 'reports_only';
+      expiresInDays?: number | null;
+      notes?: string | null;
+    }) => {
+      await apiRequest<{ share: PatientShareLinkRecord }>('/api/patient/shares', {
+        method: 'POST',
+        body: payload,
+      });
+      const res = await apiRequest<{ shares: PatientShareLinkRecord[] }>(
+        '/api/patient/shares',
+      );
+      setPatientShares(res.shares);
+      const created = res.shares[0];
+      return created;
+    },
+    [],
+  );
+
+  const revokePatientShare = useCallback(async (id: number) => {
+    await apiRequest(`/api/patient/shares/${id}`, { method: 'DELETE' });
+    setPatientShares((prev) =>
+      prev.map((s) => (s.id === id ? { ...s, consentStatus: 'revoked' } : s)),
+    );
+  }, []);
+
+  const addFacilityStaffMember = useCallback(
+    async (payload: {
+      email: string;
+      fullName: string;
+      password: string;
+      role: UserRole;
+      phone?: string | null;
+      hospitalId?: number | null;
+    }) => {
+      const res = await apiRequest<{ staffMember: UserProfile }>(
+        '/api/facility/staff',
+        { method: 'POST', body: payload },
+      );
+      await refreshFacilityData();
+      return res.staffMember;
+    },
+    [refreshFacilityData],
+  );
+
+  const updateFacilityStaffMember = useCallback(
+    async (
+      uid: string,
+      patch: {
+        role?: UserRole;
+        accountStatus?: 'active' | 'suspended' | 'pending';
+      },
+    ) => {
+      const res = await apiRequest<{ staffMember: UserProfile }>(
+        `/api/facility/staff/${encodeURIComponent(uid)}`,
+        { method: 'PATCH', body: patch },
+      );
+      setFacilityStaff((prev) =>
+        prev.map((m) => (m.uid === uid ? res.staffMember : m)),
+      );
+      return res.staffMember;
+    },
+    [],
+  );
+
+  const registerWalkInPatient = useCallback(
+    async (payload: {
+      patientRecordId?: number | null;
+      fullName?: string;
+      phone?: string | null;
+      sex?: string | null;
+      dateOfBirth?: string | null;
+      notes?: string | null;
+      selectedParameters: string[];
+      testMode?: 'simulated' | 'real' | 'manual';
+    }) => {
+      const res = await apiRequest<{
+        patient: PatientRecord;
+        session: TestSessionRecord;
+      }>('/api/facility/walk-in', {
+        method: 'POST',
+        body: payload,
+      });
+      await refreshAll();
+      return res;
+    },
+    [refreshAll],
+  );
+
+  const createFacilityConsumable = useCallback(
+    async (payload: {
+      itemName: string;
+      category?: FacilityConsumableRecord['category'];
+      stripProfileId?: number | null;
+      lotNumber?: string | null;
+      quantityOnHand: number;
+      reorderLevel?: number;
+      unit?: string;
+      expiryDate?: string | null;
+      notes?: string | null;
+    }) => {
+      const res = await apiRequest<{ consumable: FacilityConsumableRecord }>(
+        '/api/facility/consumables',
+        { method: 'POST', body: payload },
+      );
+      setFacilityConsumables((prev) => [res.consumable, ...prev]);
+      void refreshFacilityData();
+      return res.consumable;
+    },
+    [refreshFacilityData],
+  );
+
+  const updateFacilityConsumable = useCallback(
+    async (
+      id: number,
+      patch: Partial<{
+        itemName: string;
+        quantityOnHand: number;
+        reorderLevel: number;
+        lotNumber: string | null;
+        expiryDate: string | null;
+        notes: string | null;
+      }>,
+    ) => {
+      const res = await apiRequest<{ consumable: FacilityConsumableRecord }>(
+        `/api/facility/consumables/${id}`,
+        { method: 'PATCH', body: patch },
+      );
+      setFacilityConsumables((prev) =>
+        prev.map((c) => (c.id === id ? res.consumable : c)),
+      );
+      void refreshFacilityData();
+      return res.consumable;
+    },
+    [refreshFacilityData],
+  );
+
+  const removeFacilityConsumable = useCallback(
+    async (id: number) => {
+      await apiRequest(`/api/facility/consumables/${id}`, {
+        method: 'DELETE',
+      });
+      setFacilityConsumables((prev) => prev.filter((c) => c.id !== id));
+      void refreshFacilityData();
+    },
+    [refreshFacilityData],
+  );
+
   return (
     <HemaDataContext.Provider
       value={{
@@ -735,11 +1404,28 @@ export function HemaDataProvider({ children }: { children: React.ReactNode }) {
         reports,
         notifications,
         auditLogs,
+        stripProfiles,
+        stripBatches,
+        verificationEvents,
+        passports,
         queuedMeasurements,
+        qrToken,
+        patientShares,
+        facilitiesDirectory,
+        facilityOverview,
+        facilityStaff,
+        facilityQueue,
+        facilityConsumables,
+        activeFacility,
+        workspaceMode,
+        previewWorkspace,
+        setPreviewWorkspace,
+        isTestAuthorizedForFacility,
         loading,
         error,
         backendHealthy,
         refreshAll,
+        refreshFacilityData,
         registerHospital,
         registerDevice,
         updateDeviceStatus,
@@ -760,6 +1446,24 @@ export function HemaDataProvider({ children }: { children: React.ReactNode }) {
         markNotificationRead,
         markAllNotificationsRead,
         logAuditEvent,
+        createStripBatch,
+        updateStripBatch,
+        verifyStripBarcode,
+        recordIntegrityEvent,
+        fetchPassport,
+        backfillPassport,
+        rotateMyQrToken,
+        revokeMyQrToken,
+        mintFacilityPatientQr,
+        scanPatientQr,
+        createPatientShare,
+        revokePatientShare,
+        addFacilityStaffMember,
+        updateFacilityStaffMember,
+        registerWalkInPatient,
+        createFacilityConsumable,
+        updateFacilityConsumable,
+        removeFacilityConsumable,
       }}
     >
       {children}

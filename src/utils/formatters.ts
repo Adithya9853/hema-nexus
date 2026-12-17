@@ -37,8 +37,69 @@ export function formatShortDate(iso: string): string {
 
 export function formatDataSource(source: DataSourceType): string {
   if (source === 'ble_device') return 'Hema Nexus BLE';
+  if (source === 'raspberry_pi_reader') return 'Raspberry Pi Reader';
   if (source === 'simulated_device') return 'SIMULATED Device';
   return 'Manual Entry';
+}
+
+export function formatFastingStatus(status?: string | null): string {
+  switch (status) {
+    case 'fasting':
+      return 'Fasting';
+    case 'post_meal':
+      return 'Post-Meal';
+    case 'random':
+      return 'Random';
+    case 'not_applicable':
+      return 'N/A';
+    default:
+      return 'Unspecified';
+  }
+}
+
+export function getVerificationStatusDisplay(status?: string | null): {
+  label: string;
+  glyph: string;
+  textClass: string;
+  borderClass: string;
+} {
+  switch (status) {
+    case 'VERIFIED':
+      return {
+        label: 'VERIFIED',
+        glyph: '✓',
+        textClass: 'text-teal-700 dark:text-teal-400',
+        borderClass: 'border-teal-300 dark:border-teal-500/40 bg-teal-50 dark:bg-teal-950/30',
+      };
+    case 'FLAGGED':
+      return {
+        label: 'FLAGGED',
+        glyph: '▲',
+        textClass: 'text-amber-700 dark:text-amber-300',
+        borderClass: 'border-amber-300 dark:border-amber-500/40 bg-amber-50 dark:bg-amber-950/30',
+      };
+    case 'REJECTED':
+      return {
+        label: 'REJECTED',
+        glyph: '✕',
+        textClass: 'text-rose-700 dark:text-rose-400',
+        borderClass: 'border-rose-300 dark:border-rose-500/40 bg-rose-50 dark:bg-rose-950/30',
+      };
+    case 'SIMULATED':
+      return {
+        label: 'SIMULATED',
+        glyph: '◈',
+        textClass: 'text-amber-700 dark:text-amber-300',
+        borderClass: 'border-amber-300 dark:border-amber-500/40 bg-amber-50 dark:bg-amber-950/30',
+      };
+    default:
+      return {
+        label: 'PENDING REVIEW',
+        glyph: '○',
+        textClass: 'text-[#005EB8] dark:text-sky-300',
+        borderClass: 'border-sky-300 dark:border-sky-500/40 bg-sky-50 dark:bg-sky-950/30',
+      };
+  }
 }
 
 export function getStatusDisplay(status: ClinicalStatus): {

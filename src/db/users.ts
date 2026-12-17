@@ -115,7 +115,7 @@ export async function registerLocalUser(
     password: string;
     fullName?: string | null;
     phone?: string | null;
-    role?: 'consumer' | 'hospital_operator' | 'clinician';
+    role?: UserRole;
     hospitalId?: number | null;
   },
   executor: Pick<typeof db, 'select' | 'insert'> = db,
@@ -133,10 +133,22 @@ export async function registerLocalUser(
 
   const uid = `local_${crypto.randomUUID()}`;
   const passwordHash = hashPassword(params.password);
+  const allowedStaffOrPatientRoles: UserRole[] = [
+    'consumer',
+    'patient',
+    'hospital_admin',
+    'doctor',
+    'nurse',
+    'lab_technician',
+    'hospital_operator',
+    'clinician',
+    'medical_centre_admin',
+    'diagnostic_operator',
+  ];
   const role: UserRole =
-    params.role === 'hospital_operator' || params.role === 'clinician'
+    params.role && allowedStaffOrPatientRoles.includes(params.role)
       ? params.role
-      : 'consumer';
+      : 'patient';
 
   const inserted = await executor
     .insert(users)

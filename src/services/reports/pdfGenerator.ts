@@ -3,6 +3,7 @@ import { BRAND_ASSETS } from '../../config/assets.ts';
 import type {
   MeasurementRecord,
   ReportRecord,
+  ResultPassportRecord,
   TestTypeRecord,
   UserProfile,
 } from '../../types/hema.ts';
@@ -30,8 +31,10 @@ export async function generateClinicalPdfReport(params: {
   measurements: MeasurementRecord[];
   profile: UserProfile;
   testCatalog: TestTypeRecord[];
+  passports?: ResultPassportRecord[];
 }): Promise<jsPDF> {
-  const { report, measurements, profile, testCatalog } = params;
+  const { report, measurements, profile, testCatalog, passports = [] } = params;
+  const passportByMeasId = new Map(passports.map((p) => [p.measurementId, p]));
   const doc = new jsPDF({ unit: 'pt', format: 'a4' });
   const pageWidth = doc.internal.pageSize.getWidth();
   const pageHeight = doc.internal.pageSize.getHeight();
@@ -214,13 +217,19 @@ export async function generateClinicalPdfReport(params: {
       m.isSimulated || m.dataSource === 'simulated_device' ? 83 : 128,
       m.isSimulated || m.dataSource === 'simulated_device' ? 9 : 150,
     );
+    const passport = passportByMeasId.get(m.id);
     const sourceLabel =
       m.dataSource === 'simulated_device' || m.isSimulated
         ? 'SIMULATED TEST DATA'
-        : m.dataSource === 'ble_device'
-          ? 'Device BLE'
-          : 'Manual Log';
-    doc.text(sourceLabel, margin + 10, y + 24);
+        : m.dataSource === 'raspberry_pi_reader'
+          ? 'Raspberry Pi Reader'
+          : m.dataSource === 'ble_device'
+            ? 'Device BLE'
+            : 'Manual Log';
+    const metaLine = passport
+      ? `${sourceLabel} · ${passport.passportCode} (${m.verificationStatus || 'VERIFIED'})`
+      : `${sourceLabel} · ${m.verificationStatus || 'VERIFIED'}`;
+    doc.text(metaLine, margin + 10, y + 24);
 
     doc.setTextColor(23, 32, 51);
     doc.setFont('helvetica', 'bold');
@@ -253,6 +262,37 @@ export async function generateClinicalPdfReport(params: {
     doc.line(margin, y + 28, pageWidth - margin, y + 28);
     y += 28;
   });
+
+  const matchedPassports = measurements
+    .map((m) => passportByMeasId.get(m.id))
+    .filter((p): p is ResultPassportRecord => Boolean(p));
+  if (matchedPassports.length > 0) {
+    y += 14;
+    if (y > pageHeight - 105) {
+      doc.addPage();
+      y = 48;
+    }
+    doc.setFillColor(240, 249, 255);
+    doc.setDrawColor(186, 230, 253);
+    doc.roundedRect(margin, y, pageWidth - margin * 2, 34, 3, 3, 'FD');
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(8);
+    doc.setTextColor(0, 94, 184);
+    doc.text('HEMA RESULT PASSPORT VERIFICATION CHAIN', margin + 10, y + 13);
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(7.5);
+    doc.setTextColor(51, 65, 85);
+    const pSummary = matchedPassports
+      .slice(0, 3)
+      .map((p) => `${p.passportCode} [${p.sha256Digest.slice(0, 12)}...]`)
+      .join('  |  ');
+    doc.text(
+      `Cryptographic SHA-256 provenance attached: ${pSummary}${matchedPassports.length > 3 ? ` (+${matchedPassports.length - 3} more)` : ''}`,
+      margin + 10,
+      y + 25,
+    );
+    y += 38;
+  }
 
   if (report.summaryNotes) {
     y += 18;

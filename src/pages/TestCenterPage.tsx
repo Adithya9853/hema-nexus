@@ -22,7 +22,8 @@ export function TestCenterPage({
   onSelectTest,
   onOpenSimulator,
 }: TestCenterPageProps) {
-  const { testCatalog } = useHemaData();
+  const { testCatalog, activeFacility, isTestAuthorizedForFacility } =
+    useHemaData();
   const { state: bleState } = useBle();
   const [filter, setFilter] = useState<'all' | 'blood' | 'physiological'>('all');
 
@@ -34,6 +35,12 @@ export function TestCenterPage({
   const physioTests = filtered.filter((t) => t.category === 'physiological');
 
   const getStatusLabel = (test: TestTypeRecord) => {
+    if (!isTestAuthorizedForFacility(test.slug)) {
+      return {
+        label: 'Outside Facility Scope',
+        className: 'text-rose-600 dark:text-rose-400',
+      };
+    }
     if (test.availabilityStatus === 'coming_soon') {
       return {
         label: 'Validation Pending',
@@ -60,6 +67,7 @@ export function TestCenterPage({
 
   const renderCard = (test: TestTypeRecord) => {
     const status = getStatusLabel(test);
+    const authorized = isTestAuthorizedForFacility(test.slug);
     const isComingSoon =
       test.availabilityStatus === 'coming_soon' ||
       test.availabilityStatus === 'unavailable';
@@ -126,7 +134,15 @@ export function TestCenterPage({
         </div>
 
         <div className="mt-4 flex items-center gap-2">
-          {!isComingSoon ? (
+          {!authorized ? (
+            <button
+              type="button"
+              disabled
+              className="w-full min-h-[44px] px-3 py-2 rounded-lg border border-[#CBD5E1] dark:border-[#24364D] text-xs font-medium text-slate-400 cursor-not-allowed opacity-60"
+            >
+              Restricted by Facility Authorization
+            </button>
+          ) : !isComingSoon ? (
             <>
               <button
                 type="button"
@@ -172,6 +188,13 @@ export function TestCenterPage({
           </h1>
           <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">
             Select a diagnostic assay channel or record validated laboratory measurements.
+            {activeFacility &&
+              Array.isArray(activeFacility.authorizedTestSlugs) &&
+              activeFacility.authorizedTestSlugs.length > 0 && (
+                <span className="ml-1 font-medium text-[#005EB8] dark:text-sky-400">
+                  ({activeFacility.authorizedTestSlugs.length} channels authorized for {activeFacility.name})
+                </span>
+              )}
           </p>
         </div>
 
@@ -208,7 +231,7 @@ export function TestCenterPage({
             <span className="font-semibold">
               No physical ESP32 hardware connected?
             </span>{' '}
-            Run all 10 blood parameters and 5 physiological channels immediately in{' '}
+            Run all 9 blood parameters and 4 physiological vitals immediately in{' '}
             <span className="font-mono font-semibold text-amber-800 dark:text-amber-300">
               Simulated Device Mode
             </span>

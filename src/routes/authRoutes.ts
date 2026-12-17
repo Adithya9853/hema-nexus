@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import { Router, type Request, type Response } from 'express';
 import { eq } from 'drizzle-orm';
 import { db } from '../db/index.ts';
-import { hospitals, users } from '../db/schema.ts';
+import { hospitals } from '../db/schema.ts';
 import {
   authenticateLocalUser,
   claimBootstrapAdminPassword,
@@ -16,7 +16,7 @@ import {
 import { revokeSessionToken, signSessionToken } from '../lib/sessionAuth.ts';
 import { requireAuth, type AuthRequest } from '../middleware/auth.ts';
 import { createRateLimiter } from '../middleware/rateLimit.ts';
-import { appendAuditLog, getClientIp, sanitizeText, uniqueCode } from './helpers.ts';
+import { appendAuditLog, getClientIp, sanitizeText } from './helpers.ts';
 
 export const authRouter = Router();
 
@@ -181,9 +181,16 @@ authRouter.post(
 
 authRouter.post('/register', authRateLimiter, async (req: Request, res: Response) => {
   try {
-    if (req.body?.role === 'admin') {
+    const incomingRole =
+      typeof req.body?.role === 'string' ? req.body.role.trim() : undefined;
+    if (
+      incomingRole &&
+      incomingRole !== 'consumer' &&
+      incomingRole !== 'patient'
+    ) {
       res.status(403).json({
-        error: 'Administrator accounts cannot be created via public registration.',
+        error:
+          'Privileged roles cannot be selected during public registration. Ordinary registration creates a Patient account; facility staff must be provisioned by an administrator.',
       });
       return;
     }
@@ -193,11 +200,6 @@ authRouter.post('/register', authRateLimiter, async (req: Request, res: Response
       typeof req.body?.password === 'string' ? req.body.password : '';
     const fullName = sanitizeText(req.body?.fullName, 120);
     const phone = sanitizeText(req.body?.phone, 40);
-    const requestedRole =
-      req.body?.role === 'hospital_operator' || req.body?.role === 'clinician'
-        ? req.body.role
-        : 'consumer';
-    const hospitalName = sanitizeText(req.body?.hospitalName, 140);
 
     if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
       res.status(400).json({ error: 'A valid email address is required.' });
@@ -210,45 +212,13 @@ authRouter.post('/register', authRateLimiter, async (req: Request, res: Response
       return;
     }
 
-    const { user, linkedHospitalId } = await db.transaction(async (tx) => {
-      const createdUser = await registerLocalUser(
-        {
-          email,
-          password,
-          fullName,
-          phone,
-          role: requestedRole,
-          hospitalId: null,
-        },
-        tx,
-      );
-
-      let hospitalId: number | null = null;
-      if (
-        (requestedRole === 'hospital_operator' || requestedRole === 'clinician') &&
-        hospitalName
-      ) {
-        const [createdHospital] = await tx
-          .insert(hospitals)
-          .values({
-            hospitalCode: uniqueCode('HN-HOSP'),
-            name: hospitalName,
-            contactEmail: email,
-            contactPhone: phone,
-            accountStatus: 'active',
-            ownerUid: createdUser.uid,
-          })
-          .returning();
-        hospitalId = createdHospital.id;
-
-        await tx
-          .update(users)
-          .set({ hospitalId, updatedAt: new Date() })
-          .where(eq(users.uid, createdUser.uid));
-        createdUser.hospitalId = hospitalId;
-      }
-
-      return { user: createdUser, linkedHospitalId: hospitalId };
+    const user = await registerLocalUser({
+      email,
+      password,
+      fullName,
+      phone,
+      role: 'patient',
+      hospitalId: null,
     });
 
     const token = signSessionToken({ uid: user.uid, email: user.email });
@@ -256,12 +226,12 @@ authRouter.post('/register', authRateLimiter, async (req: Request, res: Response
     await appendAuditLog({
       userUid: user.uid,
       actorRole: user.role,
-      hospitalId: linkedHospitalId,
+      hospitalId: null,
       action: 'USER_REGISTERED',
       entityType: 'user',
       entityId: user.uid,
       ipAddress: getClientIp(req),
-      details: { role: user.role, provider: 'local', hospitalId: linkedHospitalId },
+      details: { role: user.role, provider: 'local' },
     });
 
     res.status(201).json({ token, profile: user });

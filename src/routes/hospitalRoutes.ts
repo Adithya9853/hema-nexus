@@ -65,6 +65,17 @@ hospitalRouter.post(
       const contactEmail = sanitizeText(req.body?.contactEmail, 140);
       const contactPhone = sanitizeText(req.body?.contactPhone, 40);
       const registrationNumber = sanitizeText(req.body?.registrationNumber, 80);
+      const facilityType =
+        req.body?.facilityType === 'small_medical_centre' ||
+        req.body?.facilityType === 'diagnostic_centre'
+          ? req.body.facilityType
+          : 'hospital';
+      const authorizedTestSlugs = Array.isArray(req.body?.authorizedTestSlugs)
+        ? req.body.authorizedTestSlugs
+            .filter((s: unknown): s is string => typeof s === 'string' && s.trim().length > 0)
+            .slice(0, 30)
+        : null;
+      const facilityNotes = sanitizeText(req.body?.facilityNotes, 300);
 
       if (!name) {
         res.status(400).json({ error: 'Hospital or clinic name is required.' });
@@ -74,12 +85,19 @@ hospitalRouter.post(
       const [created] = await db
         .insert(hospitals)
         .values({
-          hospitalCode: uniqueCode('HN-HOSP'),
+          hospitalCode: uniqueCode(
+            facilityType === 'hospital' ? 'HN-HOSP' : 'HN-MED',
+          ),
           name,
+          facilityType,
           address,
           contactEmail,
           contactPhone,
           registrationNumber,
+          authorizedTestSlugs,
+          staffQualificationVerified:
+            req.body?.staffQualificationVerified !== false,
+          facilityNotes,
           accountStatus: 'active',
           ownerUid: dbUser.uid,
         })
@@ -148,6 +166,25 @@ hospitalRouter.patch(
       const contactEmail = sanitizeText(req.body?.contactEmail, 140);
       const contactPhone = sanitizeText(req.body?.contactPhone, 40);
       const registrationNumber = sanitizeText(req.body?.registrationNumber, 80);
+      const facilityType =
+        req.body?.facilityType === 'hospital' ||
+        req.body?.facilityType === 'small_medical_centre' ||
+        req.body?.facilityType === 'diagnostic_centre'
+          ? req.body.facilityType
+          : undefined;
+      const authorizedTestSlugs =
+        req.body?.authorizedTestSlugs === null
+          ? null
+          : Array.isArray(req.body?.authorizedTestSlugs)
+            ? req.body.authorizedTestSlugs
+                .filter((s: unknown): s is string => typeof s === 'string' && s.trim().length > 0)
+                .slice(0, 30)
+            : undefined;
+      const staffQualificationVerified =
+        typeof req.body?.staffQualificationVerified === 'boolean'
+          ? req.body.staffQualificationVerified
+          : undefined;
+      const facilityNotes = sanitizeText(req.body?.facilityNotes, 300);
       const accountStatus =
         dbUser.role === 'admin' &&
         (req.body?.accountStatus === 'active' ||
@@ -160,12 +197,20 @@ hospitalRouter.patch(
         .update(hospitals)
         .set({
           ...(name ? { name } : {}),
+          ...(facilityType ? { facilityType } : {}),
           ...(req.body?.address !== undefined ? { address } : {}),
           ...(req.body?.contactEmail !== undefined ? { contactEmail } : {}),
           ...(req.body?.contactPhone !== undefined ? { contactPhone } : {}),
           ...(req.body?.registrationNumber !== undefined
             ? { registrationNumber }
             : {}),
+          ...(authorizedTestSlugs !== undefined
+            ? { authorizedTestSlugs }
+            : {}),
+          ...(staffQualificationVerified !== undefined
+            ? { staffQualificationVerified }
+            : {}),
+          ...(req.body?.facilityNotes !== undefined ? { facilityNotes } : {}),
           ...(accountStatus ? { accountStatus } : {}),
           updatedAt: new Date(),
         })

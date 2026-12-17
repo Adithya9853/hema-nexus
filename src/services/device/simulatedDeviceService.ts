@@ -18,7 +18,7 @@ export type FailureSimulationMode =
   | 'duplicate_submission';
 
 export const SIMULATOR_TEST_PANEL_SLUGS = [
-  // Blood assay channels, including CRP
+  // 9 Blood Parameters
   'glucose',
   'cholesterol',
   'triglycerides',
@@ -26,7 +26,6 @@ export const SIMULATOR_TEST_PANEL_SLUGS = [
   'hemoglobin',
   'total_protein',
   'lactate',
-  'crp',
   'creatinine',
   'urea',
   // Physiological Vitals
@@ -34,7 +33,6 @@ export const SIMULATOR_TEST_PANEL_SLUGS = [
   'spo2',
   'heart_rate',
   'temperature',
-  'ecg',
 ] as const;
 
 export type SimulatorTestSlug = (typeof SIMULATOR_TEST_PANEL_SLUGS)[number];
@@ -88,10 +86,6 @@ const SAMPLE_PROFILES: Record<string, SampleProfile> = {
     normal: () => ({ value: randRange(0.7, 1.9, 1), secondary: null }),
     abnormal: () => ({ value: randRange(2.8, 5.2, 1), secondary: null }),
   },
-  crp: {
-    normal: () => ({ value: randRange(0.5, 4.5, 1), secondary: null }),
-    abnormal: () => ({ value: randRange(12, 85, 1), secondary: null }),
-  },
   creatinine: {
     normal: () => ({ value: randRange(0.7, 1.1, 2), secondary: null }),
     abnormal: () => ({ value: randRange(1.7, 2.9, 2), secondary: null }),
@@ -126,10 +120,6 @@ const SAMPLE_PROFILES: Record<string, SampleProfile> = {
       value: Math.random() > 0.3 ? randRange(108, 134, 0) : randRange(44, 52, 0),
       secondary: null,
     }),
-  },
-  ecg: {
-    normal: () => ({ value: randRange(62, 88, 0), secondary: null }),
-    abnormal: () => ({ value: randRange(108, 158, 0), secondary: null }),
   },
   temperature: {
     normal: () => ({ value: randRange(36.3, 37.0, 1), secondary: null }),

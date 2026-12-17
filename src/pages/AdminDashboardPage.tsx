@@ -29,6 +29,7 @@ import type {
   UserRole,
 } from '../types/hema.ts';
 import { formatDateTime, formatMeasurementValue } from '../utils/formatters.ts';
+import { ALL_VALID_ROLES, formatRoleLabel } from '../utils/rbac.ts';
 
 type AdminTab =
   | 'overview'
@@ -525,12 +526,11 @@ export function AdminDashboardPage() {
                       }
                       className={mobileSelectClass}
                     >
-                      <option value="consumer">consumer</option>
-                      <option value="hospital_operator">
-                        hospital_operator
-                      </option>
-                      <option value="clinician">clinician</option>
-                      <option value="admin">admin</option>
+                      {ALL_VALID_ROLES.map((r) => (
+                        <option key={r} value={r}>
+                          {formatRoleLabel(r)} ({r})
+                        </option>
+                      ))}
                     </select>
                   </div>
                   <div>
@@ -614,12 +614,11 @@ export function AdminDashboardPage() {
                         }
                         className={selectClass}
                       >
-                        <option value="consumer">consumer</option>
-                        <option value="hospital_operator">
-                          hospital_operator
-                        </option>
-                        <option value="clinician">clinician</option>
-                        <option value="admin">admin</option>
+                        {ALL_VALID_ROLES.map((r) => (
+                          <option key={r} value={r}>
+                            {formatRoleLabel(r)} ({r})
+                          </option>
+                        ))}
                       </select>
                     </td>
                     <td className="py-3 px-4">

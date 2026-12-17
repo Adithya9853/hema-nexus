@@ -145,8 +145,32 @@ export const requireRoles =
   };
 
 export const requireAdmin = requireRoles('admin');
-export const requireHospitalStaffOrAdmin = requireRoles(
+
+export const requireAnyStaff = requireRoles(
+  'admin',
+  'hospital_admin',
+  'doctor',
+  'nurse',
+  'lab_technician',
   'hospital_operator',
   'clinician',
+  'medical_centre_admin',
+  'diagnostic_operator',
+);
+
+export const requireHospitalStaffOrAdmin = requireAnyStaff;
+
+export const requireFacilityAdmin = requireRoles(
   'admin',
+  'hospital_admin',
+  'medical_centre_admin',
+);
+
+export const requireClinicalReviewer = requireRoles(
+  'admin',
+  'hospital_admin',
+  'doctor',
+  'clinician',
+  'medical_centre_admin',
+  'hospital_operator',
 );

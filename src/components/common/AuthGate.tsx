@@ -1,7 +1,6 @@
 import { useEffect, useState } from 'react';
 import {
   ArrowRight,
-  Building2,
   ExternalLink,
   Eye,
   EyeOff,
@@ -13,7 +12,6 @@ import {
 import { BRAND_ASSETS, BRAND_IDENTITY } from '../../config/assets.ts';
 import { useAuth } from '../../contexts/AuthContext.tsx';
 import { apiRequest } from '../../services/api/client.ts';
-import type { UserRole } from '../../types/hema.ts';
 
 type AuthMode = 'login' | 'register' | 'admin_setup' | 'admin_passcode';
 
@@ -45,8 +43,6 @@ export function AuthGate() {
   const [showPassword, setShowPassword] = useState(false);
   const [fullName, setFullName] = useState('');
   const [phone, setPhone] = useState('');
-  const [role, setRole] = useState<UserRole>('consumer');
-  const [hospitalName, setHospitalName] = useState('');
 
   const isEmbeddedIframe =
     typeof window !== 'undefined' && window.self !== window.top;
@@ -103,23 +99,11 @@ export function AuthGate() {
       } else if (mode === 'admin_passcode') {
         await signInWithAdminPasscode(email.trim(), password);
       } else {
-        if (
-          (role === 'hospital_operator' || role === 'clinician') &&
-          !hospitalName.trim()
-        ) {
-          setLocalError(
-            'Enter your Hospital or Clinic Name for clinic staff accounts.',
-          );
-          setSubmitting(false);
-          return;
-        }
         await registerWithEmail({
           email: email.trim(),
           password,
           fullName: fullName.trim() || undefined,
           phone: phone.trim() || undefined,
-          role,
-          hospitalName: hospitalName.trim() || undefined,
         });
       }
     } catch (err) {
@@ -292,56 +276,20 @@ export function AuthGate() {
 
             <form onSubmit={handleEmailSubmit} className="space-y-3.5">
               {mode === 'register' && (
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div>
-                    <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
-                      Full Name
-                    </label>
-                    <input
-                      type="text"
-                      required
-                      maxLength={120}
-                      autoComplete="name"
-                      value={fullName}
-                      onChange={(e) => setFullName(e.target.value)}
-                      placeholder="Dr. Priya Nair"
-                      className="w-full h-11 px-3 rounded-lg border border-[#CBD5E1] dark:border-[#24364D] bg-[#F8FAFC] dark:bg-[#0B121B] text-sm"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
-                      Account Role
-                    </label>
-                    <select
-                      value={role}
-                      onChange={(e) => setRole(e.target.value as UserRole)}
-                      className="w-full h-11 px-3 rounded-lg border border-[#CBD5E1] dark:border-[#24364D] bg-[#F8FAFC] dark:bg-[#0B121B] text-sm"
-                    >
-                      <option value="consumer">Patient / Personal User</option>
-                      <option value="hospital_operator">
-                        Hospital / Clinic Operator
-                      </option>
-                      <option value="clinician">Clinician / Physician</option>
-                    </select>
-                  </div>
-                </div>
-              )}
-
-              {mode === 'register' &&
-                (role === 'hospital_operator' || role === 'clinician') && (
+                <div className="space-y-3">
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     <div>
-                      <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1 flex items-center gap-1">
-                        <Building2 className="w-3.5 h-3.5 text-[#005EB8] dark:text-sky-400" />
-                        <span>Hospital / Clinic Name *</span>
+                      <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                        Full Name
                       </label>
                       <input
                         type="text"
                         required
-                        maxLength={140}
-                        value={hospitalName}
-                        onChange={(e) => setHospitalName(e.target.value)}
-                        placeholder="Metro Diagnostics Lab"
+                        maxLength={120}
+                        autoComplete="name"
+                        value={fullName}
+                        onChange={(e) => setFullName(e.target.value)}
+                        placeholder="Aarav Sharma"
                         className="w-full h-11 px-3 rounded-lg border border-[#CBD5E1] dark:border-[#24364D] bg-[#F8FAFC] dark:bg-[#0B121B] text-sm"
                       />
                     </div>
@@ -360,7 +308,11 @@ export function AuthGate() {
                       />
                     </div>
                   </div>
-                )}
+                  <div className="rounded-lg border border-[#D5E0EC] dark:border-[#1E2E42] bg-[#F8FAFC] dark:bg-[#0B121B] px-3 py-2 text-xs text-slate-600 dark:text-slate-300">
+                    Public sign-up creates a personal <strong>Patient Account</strong> (health records, QR card &amp; reports). Hospital and Medical Centre staff accounts are provisioned by your facility administrator.
+                  </div>
+                </div>
+              )}
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>

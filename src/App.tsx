@@ -7,21 +7,50 @@ import { AuthProvider, useAuth } from './contexts/AuthContext.tsx';
 import { BleProvider } from './contexts/BleContext.tsx';
 import { HemaDataProvider, useHemaData } from './contexts/HemaDataContext.tsx';
 import { SimulatedDeviceProvider } from './contexts/SimulatedDeviceContext.tsx';
-import type { NavSection, TestTypeRecord } from './types/hema.ts';
+import type { NavSection, PatientRecord, TestTypeRecord } from './types/hema.ts';
+import {
+  canAccessResearchAnalytics,
+  isAnyStaffRole,
+} from './utils/rbac.ts';
 
 const AdminDashboardPage = lazy(() =>
   import('./pages/AdminDashboardPage.tsx').then((m) => ({
     default: m.AdminDashboardPage,
   })),
 );
-const DashboardPage = lazy(() =>
-  import('./pages/DashboardPage.tsx').then((m) => ({
-    default: m.DashboardPage,
+const ClinicalBridgePage = lazy(() =>
+  import('./pages/ClinicalBridgePage.tsx').then((m) => ({
+    default: m.ClinicalBridgePage,
+  })),
+);
+const DeviceIntelligencePage = lazy(() =>
+  import('./pages/DeviceIntelligencePage.tsx').then((m) => ({
+    default: m.DeviceIntelligencePage,
   })),
 );
 const DeviceManagementPage = lazy(() =>
   import('./pages/DeviceManagementPage.tsx').then((m) => ({
     default: m.DeviceManagementPage,
+  })),
+);
+const DiagnosticIntegrityPage = lazy(() =>
+  import('./pages/DiagnosticIntegrityPage.tsx').then((m) => ({
+    default: m.DiagnosticIntegrityPage,
+  })),
+);
+const FacilityDailyActivityPage = lazy(() =>
+  import('./pages/FacilityDailyActivityPage.tsx').then((m) => ({
+    default: m.FacilityDailyActivityPage,
+  })),
+);
+const FacilityGovernancePage = lazy(() =>
+  import('./pages/FacilityGovernancePage.tsx').then((m) => ({
+    default: m.FacilityGovernancePage,
+  })),
+);
+const FacilityInventoryPage = lazy(() =>
+  import('./pages/FacilityInventoryPage.tsx').then((m) => ({
+    default: m.FacilityInventoryPage,
   })),
 );
 const HealthHistoryPage = lazy(() =>
@@ -34,11 +63,56 @@ const HealthTrendsPage = lazy(() =>
     default: m.HealthTrendsPage,
   })),
 );
+const HospitalOverviewPage = lazy(() =>
+  import('./pages/HospitalOverviewPage.tsx').then((m) => ({
+    default: m.HospitalOverviewPage,
+  })),
+);
+const HospitalPatientsPage = lazy(() =>
+  import('./pages/HospitalPatientsPage.tsx').then((m) => ({
+    default: m.HospitalPatientsPage,
+  })),
+);
+const HospitalStaffPage = lazy(() =>
+  import('./pages/HospitalStaffPage.tsx').then((m) => ({
+    default: m.HospitalStaffPage,
+  })),
+);
+const PatientDashboardPage = lazy(() =>
+  import('./pages/PatientDashboardPage.tsx').then((m) => ({
+    default: m.PatientDashboardPage,
+  })),
+);
+const PatientQrPage = lazy(() =>
+  import('./pages/PatientQrPage.tsx').then((m) => ({
+    default: m.PatientQrPage,
+  })),
+);
+const PatientShareRecordsPage = lazy(() =>
+  import('./pages/PatientShareRecordsPage.tsx').then((m) => ({
+    default: m.PatientShareRecordsPage,
+  })),
+);
 const ProfilePage = lazy(() =>
   import('./pages/ProfilePage.tsx').then((m) => ({ default: m.ProfilePage })),
 );
 const ReportsPage = lazy(() =>
   import('./pages/ReportsPage.tsx').then((m) => ({ default: m.ReportsPage })),
+);
+const ResearchModePage = lazy(() =>
+  import('./pages/ResearchModePage.tsx').then((m) => ({
+    default: m.ResearchModePage,
+  })),
+);
+const ResultPassportPage = lazy(() =>
+  import('./pages/ResultPassportPage.tsx').then((m) => ({
+    default: m.ResultPassportPage,
+  })),
+);
+const ScanPatientQrPage = lazy(() =>
+  import('./pages/ScanPatientQrPage.tsx').then((m) => ({
+    default: m.ScanPatientQrPage,
+  })),
 );
 const SettingsPage = lazy(() =>
   import('./pages/SettingsPage.tsx').then((m) => ({ default: m.SettingsPage })),
@@ -46,6 +120,21 @@ const SettingsPage = lazy(() =>
 const SimulatorTestingPage = lazy(() =>
   import('./pages/SimulatorTestingPage.tsx').then((m) => ({
     default: m.SimulatorTestingPage,
+  })),
+);
+const SmallMedicalDashboardPage = lazy(() =>
+  import('./pages/SmallMedicalDashboardPage.tsx').then((m) => ({
+    default: m.SmallMedicalDashboardPage,
+  })),
+);
+const SmallMedicalQueuePage = lazy(() =>
+  import('./pages/SmallMedicalQueuePage.tsx').then((m) => ({
+    default: m.SmallMedicalQueuePage,
+  })),
+);
+const StripLibraryPage = lazy(() =>
+  import('./pages/StripLibraryPage.tsx').then((m) => ({
+    default: m.StripLibraryPage,
   })),
 );
 const TestCenterPage = lazy(() =>
@@ -58,30 +147,44 @@ const INTRO_SESSION_KEY = 'hema_nexus_intro_seen';
 
 const SECTION_PATHS: Record<NavSection, string> = {
   home: '/',
+  patients: '/patients',
+  'qr-scan': '/qr-scan',
+  'my-qr': '/my-qr',
+  'share-records': '/share-records',
+  staff: '/staff',
+  queue: '/queue',
+  'walk-in': '/walk-in',
+  inventory: '/inventory',
+  activity: '/activity',
+  notifications: '/notifications',
+  'audit-logs': '/audit-logs',
   device: '/device',
+  'device-intelligence': '/device-intelligence',
   simulator: '/simulator',
+  integrity: '/integrity',
+  strips: '/strips',
+  passports: '/passports',
   tests: '/tests',
   history: '/history',
   trends: '/trends',
   reports: '/reports',
+  research: '/research',
+  'clinical-bridge': '/clinical-bridge',
   profile: '/profile',
   settings: '/settings',
   admin: '/admin',
 };
 
-// Keep bookmarked links from earlier Hema Nexus builds working after the
-// navigation paths were shortened in the current workspace.
-const LEGACY_SECTION_PATHS: Record<string, NavSection> = {
-  '/dashboard': 'home',
-  '/devices': 'device',
-  '/connect-device': 'device',
-  '/simulator-testing': 'simulator',
-  '/test-center': 'tests',
-  '/health-history': 'history',
-  '/health-trends': 'trends',
-  '/clinical-reports': 'reports',
-  '/user-profile': 'profile',
-};
+const STAFF_ONLY_SECTIONS = new Set<NavSection>([
+  'patients',
+  'qr-scan',
+  'staff',
+  'queue',
+  'walk-in',
+  'inventory',
+  'activity',
+  'audit-logs',
+]);
 
 function parseRoutePath(pathname: string): {
   section: NavSection;
@@ -98,16 +201,17 @@ function parseRoutePath(pathname: string): {
   if (matched) {
     return { section: matched[0], unknownPath: null };
   }
-  const legacySection = LEGACY_SECTION_PATHS[normalized.toLowerCase()];
-  if (legacySection) {
-    return { section: legacySection, unknownPath: null };
-  }
   return { section: 'home', unknownPath: normalized };
 }
 
 function HemaNexusWorkspace() {
-  const { isAuthenticated, loading } = useAuth();
-  const { testCatalog } = useHemaData();
+  const { isAuthenticated, loading, profile } = useAuth();
+  const {
+    testCatalog,
+    workspaceMode,
+    isTestAuthorizedForFacility,
+    registerWalkInPatient,
+  } = useHemaData();
 
   const [showIntro, setShowIntro] = useState<boolean>(() => {
     try {
@@ -129,7 +233,13 @@ function HemaNexusWorkspace() {
   const [workflowTarget, setWorkflowTarget] = useState<{
     test: TestTypeRecord;
     mode?: 'ble' | 'manual';
+    patientRecordId?: number | null;
+    sessionId?: number | null;
   } | null>(null);
+
+  const [passportInspectCode, setPassportInspectCode] = useState<string | null>(
+    null,
+  );
 
   useEffect(() => {
     const handlePopState = () => {
@@ -150,6 +260,14 @@ function HemaNexusWorkspace() {
     }
   }, []);
 
+  const handleOpenPassport = useCallback(
+    (passportCode: string) => {
+      setPassportInspectCode(passportCode);
+      handleNavigate('passports');
+    },
+    [handleNavigate],
+  );
+
   const handleIntroComplete = useCallback(() => {
     try {
       sessionStorage.setItem(INTRO_SESSION_KEY, '1');
@@ -164,15 +282,60 @@ function HemaNexusWorkspace() {
   }, []);
 
   const handleStartTestBySlug = useCallback(
-    (slug: string, mode?: 'ble' | 'manual') => {
-      const found = testCatalog.find((t) => t.slug === slug);
+    (
+      slug: string,
+      mode?: 'ble' | 'manual',
+      patientRecordId?: number | null,
+      sessionId?: number | null,
+    ) => {
+      const found =
+        testCatalog.find((t) => t.slug === slug) ||
+        testCatalog.find((t) => isTestAuthorizedForFacility(t.slug));
       if (found) {
-        setWorkflowTarget({ test: found, mode });
+        setWorkflowTarget({ test: found, mode, patientRecordId, sessionId });
       } else {
         handleNavigate('tests');
       }
     },
-    [testCatalog, handleNavigate],
+    [testCatalog, isTestAuthorizedForFacility, handleNavigate],
+  );
+
+  const handleStartTestForPatientRecord = useCallback(
+    (patient: PatientRecord) => {
+      const firstAuthorized =
+        testCatalog.find((t) => isTestAuthorizedForFacility(t.slug)) ||
+        testCatalog[0];
+      if (firstAuthorized) {
+        setWorkflowTarget({
+          test: firstAuthorized,
+          patientRecordId: patient.id,
+        });
+      } else {
+        handleNavigate('tests');
+      }
+    },
+    [testCatalog, isTestAuthorizedForFacility, handleNavigate],
+  );
+
+  const handleQuickQueueCheckIn = useCallback(
+    async (patient: PatientRecord) => {
+      const firstAuthorized =
+        testCatalog.find((t) => isTestAuthorizedForFacility(t.slug))?.slug ||
+        'glucose';
+      await registerWalkInPatient({
+        patientRecordId: patient.id,
+        selectedParameters: [firstAuthorized],
+        testMode: 'manual',
+        notes: 'Checked in from Patient QR scanner',
+      });
+      handleNavigate('queue');
+    },
+    [
+      testCatalog,
+      isTestAuthorizedForFacility,
+      registerWalkInPatient,
+      handleNavigate,
+    ],
   );
 
   if (showIntro) {
@@ -194,6 +357,11 @@ function HemaNexusWorkspace() {
   }
 
   const activeSection = routeState.section;
+  const userIsStaff = isAnyStaffRole(profile?.role);
+  const accessDenied =
+    (STAFF_ONLY_SECTIONS.has(activeSection) && !userIsStaff) ||
+    (activeSection === 'admin' && profile?.role !== 'admin') ||
+    (activeSection === 'research' && !canAccessResearchAnalytics(profile?.role));
 
   return (
     <>
@@ -223,24 +391,121 @@ function HemaNexusWorkspace() {
                 onClick={() => handleNavigate('home')}
                 className="min-h-[42px] px-4 py-2 rounded-lg hn-btn-primary text-xs font-semibold"
               >
-                Return to Clinical Overview
+                Return to Dashboard
+              </button>
+            </div>
+          ) : accessDenied ? (
+            <div className="rounded-xl bg-white dark:bg-[#111B27] border border-[#D5E0EC] dark:border-[#1E2E42] p-8 text-center max-w-lg mx-auto my-10 space-y-3">
+              <div className="text-xs font-mono uppercase text-rose-600 dark:text-rose-400">
+                403 · Access Restricted
+              </div>
+              <h1 className="font-display text-xl font-bold">
+                Unauthorized Workspace Route
+              </h1>
+              <p className="text-xs text-slate-600 dark:text-slate-300">
+                Your current account role does not have permission to view this clinical module.
+              </p>
+              <button
+                type="button"
+                onClick={() => handleNavigate('home')}
+                className="min-h-[42px] px-4 py-2 rounded-lg hn-btn-primary text-xs font-semibold"
+              >
+                Return to My Dashboard
               </button>
             </div>
           ) : (
             <>
-              {activeSection === 'home' && (
-                <DashboardPage
+              {activeSection === 'home' &&
+                (workspaceMode === 'hospital' ? (
+                  <HospitalOverviewPage
+                    onNavigate={handleNavigate}
+                    onStartTest={handleStartTestBySlug}
+                  />
+                ) : workspaceMode === 'small_medical' ? (
+                  <SmallMedicalDashboardPage
+                    onNavigate={handleNavigate}
+                    onStartTest={handleStartTestBySlug}
+                    onStartTestForPatient={(slug, patId, sessId) =>
+                      handleStartTestBySlug(slug, undefined, patId, sessId)
+                    }
+                  />
+                ) : (
+                  <PatientDashboardPage
+                    onNavigate={handleNavigate}
+                    onStartTest={handleStartTestBySlug}
+                  />
+                ))}
+              {activeSection === 'patients' && (
+                <HospitalPatientsPage
                   onNavigate={handleNavigate}
-                  onStartTest={handleStartTestBySlug}
+                  onStartTestForPatient={handleStartTestForPatientRecord}
                 />
+              )}
+              {activeSection === 'qr-scan' && (
+                <ScanPatientQrPage
+                  onNavigate={handleNavigate}
+                  onStartTestForPatient={handleStartTestForPatientRecord}
+                  onCheckInWalkIn={(patient) => {
+                    void handleQuickQueueCheckIn(patient);
+                  }}
+                />
+              )}
+              {activeSection === 'my-qr' && <PatientQrPage />}
+              {activeSection === 'share-records' && (
+                <PatientShareRecordsPage />
+              )}
+              {activeSection === 'staff' && <HospitalStaffPage />}
+              {activeSection === 'queue' && (
+                <SmallMedicalQueuePage
+                  initialFocus="queue"
+                  onNavigate={handleNavigate}
+                  onStartTestForPatient={(slug, patId, sessId) =>
+                    handleStartTestBySlug(slug, undefined, patId, sessId)
+                  }
+                />
+              )}
+              {activeSection === 'walk-in' && (
+                <SmallMedicalQueuePage
+                  initialFocus="walk-in"
+                  onNavigate={handleNavigate}
+                  onStartTestForPatient={(slug, patId, sessId) =>
+                    handleStartTestBySlug(slug, undefined, patId, sessId)
+                  }
+                />
+              )}
+              {activeSection === 'inventory' && <FacilityInventoryPage />}
+              {activeSection === 'activity' && <FacilityDailyActivityPage />}
+              {activeSection === 'notifications' && (
+                <FacilityGovernancePage mode="notifications" />
+              )}
+              {activeSection === 'audit-logs' && (
+                <FacilityGovernancePage mode="audit-logs" />
               )}
               {activeSection === 'device' && (
                 <DeviceManagementPage
                   onOpenSimulator={() => handleNavigate('simulator')}
+                  onOpenIntelligence={() =>
+                    handleNavigate('device-intelligence')
+                  }
                 />
+              )}
+              {activeSection === 'device-intelligence' && (
+                <DeviceIntelligencePage onNavigate={handleNavigate} />
               )}
               {activeSection === 'simulator' && (
                 <SimulatorTestingPage onNavigate={handleNavigate} />
+              )}
+              {activeSection === 'integrity' && (
+                <DiagnosticIntegrityPage onNavigate={handleNavigate} />
+              )}
+              {activeSection === 'strips' && (
+                <StripLibraryPage onNavigate={handleNavigate} />
+              )}
+              {activeSection === 'passports' && (
+                <ResultPassportPage
+                  initialPassportCode={passportInspectCode}
+                  onNavigate={handleNavigate}
+                />
               )}
               {activeSection === 'tests' && (
                 <TestCenterPage
@@ -252,7 +517,18 @@ function HemaNexusWorkspace() {
               )}
               {activeSection === 'history' && <HealthHistoryPage />}
               {activeSection === 'trends' && <HealthTrendsPage />}
-              {activeSection === 'reports' && <ReportsPage />}
+              {activeSection === 'reports' && (
+                <ReportsPage onOpenPassport={handleOpenPassport} />
+              )}
+              {activeSection === 'research' && (
+                <ResearchModePage onNavigate={handleNavigate} />
+              )}
+              {activeSection === 'clinical-bridge' && (
+                <ClinicalBridgePage
+                  onNavigate={handleNavigate}
+                  onOpenPassport={handleOpenPassport}
+                />
+              )}
               {activeSection === 'profile' && (
                 <ProfilePage onNavigate={handleNavigate} />
               )}
@@ -272,6 +548,8 @@ function HemaNexusWorkspace() {
         <MeasurementWorkflowModal
           test={workflowTarget.test}
           initialMode={workflowTarget.mode}
+          initialPatientRecordId={workflowTarget.patientRecordId}
+          initialSessionId={workflowTarget.sessionId}
           onClose={() => setWorkflowTarget(null)}
           onSelectTest={(nextTest) =>
             setWorkflowTarget((prev) =>
@@ -281,6 +559,7 @@ function HemaNexusWorkspace() {
           onGoToDevice={() => handleNavigate('device')}
           onOpenSimulator={() => handleNavigate('simulator')}
           onGoToReports={() => handleNavigate('reports')}
+          onGoToPassport={handleOpenPassport}
         />
       )}
     </>

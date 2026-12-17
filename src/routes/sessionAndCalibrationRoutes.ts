@@ -10,6 +10,7 @@ import {
   testTypes,
 } from '../db/schema.ts';
 import {
+  requireAnyStaff,
   requireAuth,
   requireRoles,
   type AuthRequest,
@@ -18,8 +19,12 @@ import {
   andAll,
   appendAuditLog,
   buildUserOrHospitalScope,
+  canAccessPatientRecord,
   canAccessScopedRecord,
+  canReviewClinicalResults,
+  ensureFacilityAllowsTestSlug,
   getClientIp,
+  isAnyStaffRole,
   sanitizeText,
   uniqueCode,
 } from './helpers.ts';
@@ -106,14 +111,35 @@ sessionCalibrationRouter.post(
           .from(patients)
           .where(eq(patients.id, requestedPid))
           .limit(1);
-        if (!patientRow || !canAccessScopedRecord(patientRow, dbUser)) {
+        const patientAccess = patientRow
+          ? await canAccessPatientRecord(patientRow, dbUser)
+          : { allowed: false, readOnly: true };
+        if (!patientRow || !patientAccess.allowed) {
           res.status(403).json({
             error: 'Patient record not authorized for this account.',
           });
           return;
         }
         verifiedPatientId = patientRow.id;
-        resolvedHospitalId = patientRow.hospitalId ?? resolvedHospitalId;
+        resolvedHospitalId =
+          dbUser.hospitalId ?? patientRow.hospitalId ?? resolvedHospitalId;
+      }
+
+      if (resolvedHospitalId && isAnyStaffRole(dbUser.role)) {
+        for (const slug of selectedParameters) {
+          const authCheck = await ensureFacilityAllowsTestSlug(
+            resolvedHospitalId,
+            slug,
+          );
+          if (!authCheck.allowed) {
+            res.status(403).json({
+              error:
+                authCheck.reason ||
+                'Selected diagnostic test is not authorized for this facility.',
+            });
+            return;
+          }
+        }
       }
 
       let verifiedDeviceId: number | null = null;
@@ -155,6 +181,16 @@ sessionCalibrationRouter.post(
         verifiedDeviceId = deviceRow.id;
       }
 
+      const visitType =
+        body.visitType === 'walk_in' ? 'walk_in' : 'scheduled';
+      const queueStatus =
+        body.queueStatus === 'queued' ||
+        body.queueStatus === 'awaiting_review' ||
+        body.queueStatus === 'completed' ||
+        body.queueStatus === 'flagged'
+          ? body.queueStatus
+          : 'in_progress';
+
       const [created] = await db
         .insert(testSessions)
         .values({
@@ -167,6 +203,8 @@ sessionCalibrationRouter.post(
           testMode,
           sessionStatus: 'in_progress',
           completionStatus: 'incomplete',
+          queueStatus,
+          visitType,
           selectedParameters,
         })
         .returning();
@@ -231,6 +269,30 @@ sessionCalibrationRouter.patch(
           ? req.body.completionStatus
           : undefined;
 
+      const queueStatus =
+        req.body?.queueStatus === 'queued' ||
+        req.body?.queueStatus === 'in_progress' ||
+        req.body?.queueStatus === 'awaiting_review' ||
+        req.body?.queueStatus === 'completed' ||
+        req.body?.queueStatus === 'flagged'
+          ? req.body.queueStatus
+          : undefined;
+
+      if (
+        (queueStatus === 'completed' || queueStatus === 'flagged') &&
+        existing.hospitalId !== null &&
+        !canReviewClinicalResults(dbUser.role) &&
+        !isAnyStaffRole(dbUser.role)
+      ) {
+        res.status(403).json({
+          error: 'Only authorized clinical or diagnostic staff can update clinical review status.',
+        });
+        return;
+      }
+
+      const markReviewed =
+        req.body?.markReviewed === true && canReviewClinicalResults(dbUser.role);
+
       const errorDetails = sanitizeText(req.body?.errorDetails, 400);
 
       const [updated] = await db
@@ -238,6 +300,10 @@ sessionCalibrationRouter.patch(
         .set({
           ...(sessionStatus ? { sessionStatus } : {}),
           ...(completionStatus ? { completionStatus } : {}),
+          ...(queueStatus ? { queueStatus } : {}),
+          ...(markReviewed
+            ? { reviewedByUid: dbUser.uid, reviewedAt: new Date() }
+            : {}),
           ...(req.body?.errorDetails !== undefined ? { errorDetails } : {}),
           ...(sessionStatus === 'completed' || sessionStatus === 'failed'
             ? { completedAt: new Date() }
@@ -427,6 +493,7 @@ sessionCalibrationRouter.get(
 sessionCalibrationRouter.post(
   '/calibrations',
   requireAuth,
+  requireAnyStaff,
   async (req: AuthRequest, res: Response) => {
     try {
       const dbUser = req.dbUser!;
@@ -544,11 +611,11 @@ sessionCalibrationRouter.post(
   },
 );
 
-// --- Configurable Clinical Reference Ranges (Clinician / Admin Only) ---
+// --- Configurable Clinical Reference Ranges (Doctor / Clinician / Admin Only) ---
 sessionCalibrationRouter.put(
   '/test-types/:slug/reference-range',
   requireAuth,
-  requireRoles('clinician', 'admin'),
+  requireRoles('clinician', 'doctor', 'admin'),
   async (req: AuthRequest, res: Response) => {
     try {
       const slug = sanitizeText(req.params.slug, 40);

@@ -3,24 +3,37 @@ import { motion, AnimatePresence } from 'motion/react';
 import {
   Activity,
   ArrowLeft,
+  BarChart3,
+  Barcode,
   Bell,
   Bluetooth,
   Check,
   ChevronLeft,
   ChevronRight,
+  ClipboardCheck,
+  ClipboardList,
   Clock,
   Cpu,
   Database,
+  FileBadge2,
   FileText,
   FlaskConical,
+  HeartPulse,
   Home,
   LayoutGrid,
   LogOut,
   Moon,
+  Package,
+  QrCode,
   RefreshCw,
   Settings,
+  Share2,
+  ShieldCheck,
+  Stethoscope,
   Sun,
   User,
+  UserPlus,
+  Users,
   X,
 } from 'lucide-react';
 import { useAuth } from '../../contexts/AuthContext.tsx';
@@ -29,6 +42,11 @@ import { useHemaData } from '../../contexts/HemaDataContext.tsx';
 import { useSimulatedDevice } from '../../contexts/SimulatedDeviceContext.tsx';
 import type { NavSection } from '../../types/hema.ts';
 import { formatDateTime } from '../../utils/formatters.ts';
+import {
+  canAccessResearchAnalytics,
+  formatRoleLabel,
+  type DashboardWorkspace,
+} from '../../utils/rbac.ts';
 import { BrandLogo } from '../common/BrandLogo.tsx';
 
 interface AppShellProps {
@@ -37,86 +55,405 @@ interface AppShellProps {
   children: React.ReactNode;
 }
 
-const NAV_ITEMS: {
+interface NavItemMeta {
   id: NavSection;
   label: string;
   shortLabel: string;
   description: string;
+  group: 'core' | 'intelligence' | 'governance';
   icon: React.ComponentType<{ className?: string }>;
-}[] = [
+}
+
+const HOSPITAL_NAV: NavItemMeta[] = [
   {
     id: 'home',
-    label: 'Clinical Overview',
+    label: 'Overview',
     shortLabel: 'Home',
-    description: 'Patient summary, vitals & quick actions',
+    description: 'Hospital KPIs, review queue & recent activity',
+    group: 'core',
     icon: Home,
   },
   {
+    id: 'patients',
+    label: 'Patients',
+    shortLabel: 'Patients',
+    description: 'Register, search & manage patient charts',
+    group: 'core',
+    icon: Users,
+  },
+  {
+    id: 'qr-scan',
+    label: 'Scan Patient QR',
+    shortLabel: 'Scan QR',
+    description: 'Verify patient Health QR check-in token',
+    group: 'core',
+    icon: QrCode,
+  },
+  {
+    id: 'tests',
+    label: 'Diagnostic Tests',
+    shortLabel: 'Tests',
+    description: 'Guided measurement workflow & lab log',
+    group: 'core',
+    icon: FlaskConical,
+  },
+  {
+    id: 'history',
+    label: 'Test History',
+    shortLabel: 'History',
+    description: 'Timeline, search, filters & comparisons',
+    group: 'core',
+    icon: Clock,
+  },
+  {
     id: 'device',
-    label: 'Connect Device',
-    shortLabel: 'Device',
-    description: 'ESP32 BLE pairing & sensor calibration',
+    label: 'Devices',
+    shortLabel: 'Devices',
+    description: 'ESP32 BLE, Raspberry Pi & calibration',
+    group: 'core',
     icon: Bluetooth,
+  },
+  {
+    id: 'reports',
+    label: 'Reports',
+    shortLabel: 'Reports',
+    description: 'Generate, preview & export clinical PDFs',
+    group: 'core',
+    icon: FileText,
+  },
+  {
+    id: 'staff',
+    label: 'Staff Management',
+    shortLabel: 'Staff',
+    description: 'Facility clinicians, roles & test scope',
+    group: 'core',
+    icon: ShieldCheck,
+  },
+  {
+    id: 'trends',
+    label: 'Health Trends',
+    shortLabel: 'Trends',
+    description: 'Longitudinal biomarker analytics',
+    group: 'intelligence',
+    icon: Activity,
+  },
+  {
+    id: 'integrity',
+    label: 'Integrity Engine',
+    shortLabel: 'Integrity',
+    description: '6-stage verification gate & retest audit',
+    group: 'intelligence',
+    icon: ClipboardCheck,
+  },
+  {
+    id: 'strips',
+    label: 'Strip DNA',
+    shortLabel: 'Strips',
+    description: 'Reagent profiles, lots & barcode checks',
+    group: 'intelligence',
+    icon: Barcode,
+  },
+  {
+    id: 'passports',
+    label: 'Result Passports',
+    shortLabel: 'Passports',
+    description: 'SHA-256 provenance & verification',
+    group: 'intelligence',
+    icon: FileBadge2,
+  },
+  {
+    id: 'device-intelligence',
+    label: 'Device Health',
+    shortLabel: 'Telemetry',
+    description: 'Reader telemetry & sensor limits',
+    group: 'intelligence',
+    icon: HeartPulse,
   },
   {
     id: 'simulator',
     label: 'Simulated Mode',
     shortLabel: 'Simulator',
-    description: 'All 15 assay and physiological channels without hardware',
+    description: 'Hardware-free diagnostic simulation',
+    group: 'intelligence',
     icon: Cpu,
   },
   {
-    id: 'tests',
-    label: 'Test Center',
-    shortLabel: 'Tests',
-    description: 'Guided measurement workflow & lab log',
-    icon: FlaskConical,
+    id: 'clinical-bridge',
+    label: 'Clinical Bridge',
+    shortLabel: 'Bridge',
+    description: 'Clinician annotations & ABDM metadata',
+    group: 'governance',
+    icon: Stethoscope,
+  },
+  {
+    id: 'research',
+    label: 'Analytics',
+    shortLabel: 'Analytics',
+    description: 'De-identified facility quality metrics',
+    group: 'governance',
+    icon: BarChart3,
+  },
+  {
+    id: 'notifications',
+    label: 'Notifications',
+    shortLabel: 'Alerts',
+    description: 'Critical flags & analyzer alerts',
+    group: 'governance',
+    icon: Bell,
+  },
+  {
+    id: 'audit-logs',
+    label: 'Audit Logs',
+    shortLabel: 'Audit',
+    description: 'Immutable clinical & QR audit ledger',
+    group: 'governance',
+    icon: ShieldCheck,
+  },
+  {
+    id: 'settings',
+    label: 'Settings',
+    shortLabel: 'Settings',
+    description: 'Preferences, Bluetooth & profile',
+    group: 'governance',
+    icon: Settings,
+  },
+];
+
+const PATIENT_NAV: NavItemMeta[] = [
+  {
+    id: 'home',
+    label: 'My Health',
+    shortLabel: 'Health',
+    description: 'Personal health summary & recent readings',
+    group: 'core',
+    icon: Home,
+  },
+  {
+    id: 'my-qr',
+    label: 'My QR Code',
+    shortLabel: 'My QR',
+    description: 'Opaque clinic check-in pass & rotation',
+    group: 'core',
+    icon: QrCode,
   },
   {
     id: 'history',
-    label: 'Health History',
-    shortLabel: 'History',
-    description: 'Timeline, search, filters & comparisons',
+    label: 'My Tests',
+    shortLabel: 'Tests',
+    description: 'Verified lab & personal measurements',
+    group: 'core',
     icon: Clock,
   },
   {
     id: 'trends',
     label: 'Health Trends',
     shortLabel: 'Trends',
-    description: 'Longitudinal charts & normal intervals',
+    description: 'Informational biomarker trajectories',
+    group: 'intelligence',
     icon: Activity,
   },
   {
     id: 'reports',
-    label: 'Clinical Reports',
+    label: 'Reports',
     shortLabel: 'Reports',
-    description: 'Generate, preview & share clinical PDFs',
+    description: 'Downloadable clinical PDF summaries',
+    group: 'core',
     icon: FileText,
   },
   {
+    id: 'share-records',
+    label: 'Share Records',
+    shortLabel: 'Share',
+    description: 'Consent-based hospital & doctor sharing',
+    group: 'core',
+    icon: Share2,
+  },
+  {
+    id: 'passports',
+    label: 'Result Passports',
+    shortLabel: 'Passports',
+    description: 'Cryptographic authenticity verification',
+    group: 'intelligence',
+    icon: FileBadge2,
+  },
+  {
+    id: 'tests',
+    label: 'Self-Check',
+    shortLabel: 'Check',
+    description: 'Personal BLE or manual wellness tracking',
+    group: 'intelligence',
+    icon: FlaskConical,
+  },
+  {
+    id: 'device',
+    label: 'My Device',
+    shortLabel: 'Device',
+    description: 'Personal BLE meter pairing',
+    group: 'intelligence',
+    icon: Bluetooth,
+  },
+  {
+    id: 'notifications',
+    label: 'Notifications',
+    shortLabel: 'Alerts',
+    description: 'Alerts & report readiness notices',
+    group: 'governance',
+    icon: Bell,
+  },
+  {
     id: 'profile',
-    label: 'Patient Profile',
+    label: 'Profile & Settings',
     shortLabel: 'Profile',
-    description: 'Patient identity, Health QR & workspace',
+    description: 'Personal details, password & preferences',
+    group: 'governance',
     icon: User,
   },
   {
     id: 'settings',
     label: 'Settings',
     shortLabel: 'Settings',
-    description: 'Appearance, Bluetooth alerts & data privacy',
+    description: 'Appearance, Bluetooth & privacy',
+    group: 'governance',
     icon: Settings,
   },
 ];
 
-// Primary 5 thumb-reachable mobile destinations: Home, Tests, Device, History, Profile
-const MOBILE_PRIMARY_TABS: NavSection[] = [
-  'home',
-  'tests',
-  'device',
-  'history',
-  'profile',
+const SMALL_MEDICAL_NAV: NavItemMeta[] = [
+  {
+    id: 'home',
+    label: 'Overview',
+    shortLabel: 'Home',
+    description: 'Rapid centre KPIs, walk-ins & queue',
+    group: 'core',
+    icon: Home,
+  },
+  {
+    id: 'walk-in',
+    label: 'Walk-in Patients',
+    shortLabel: 'Walk-in',
+    description: 'Fast intake & diagnostic queue entry',
+    group: 'core',
+    icon: UserPlus,
+  },
+  {
+    id: 'qr-scan',
+    label: 'Scan Patient QR',
+    shortLabel: 'Scan QR',
+    description: 'Verify patient Health QR check-in token',
+    group: 'core',
+    icon: QrCode,
+  },
+  {
+    id: 'tests',
+    label: 'Diagnostic Tests',
+    shortLabel: 'Tests',
+    description: 'Authorized centre testing panel',
+    group: 'core',
+    icon: FlaskConical,
+  },
+  {
+    id: 'queue',
+    label: 'Test Queue',
+    shortLabel: 'Queue',
+    description: 'Active queued, in-progress & completed tests',
+    group: 'core',
+    icon: ClipboardList,
+  },
+  {
+    id: 'history',
+    label: 'Test History',
+    shortLabel: 'History',
+    description: 'Completed diagnostic measurement log',
+    group: 'core',
+    icon: Clock,
+  },
+  {
+    id: 'reports',
+    label: 'Reports',
+    shortLabel: 'Reports',
+    description: 'Generate & export patient PDF reports',
+    group: 'core',
+    icon: FileText,
+  },
+  {
+    id: 'device',
+    label: 'Devices',
+    shortLabel: 'Devices',
+    description: 'Analyzers, BLE pairing & calibration',
+    group: 'intelligence',
+    icon: Bluetooth,
+  },
+  {
+    id: 'inventory',
+    label: 'Inventory / Consumables',
+    shortLabel: 'Inventory',
+    description: 'Strips, lancets, cuvettes & reorder alerts',
+    group: 'intelligence',
+    icon: Package,
+  },
+  {
+    id: 'activity',
+    label: 'Daily Activity',
+    shortLabel: 'Activity',
+    description: 'Today’s walk-ins, scans & results timeline',
+    group: 'intelligence',
+    icon: Activity,
+  },
+  {
+    id: 'staff',
+    label: 'Staff & Scope',
+    shortLabel: 'Staff',
+    description: 'Centre operators & authorized tests',
+    group: 'governance',
+    icon: ShieldCheck,
+  },
+  {
+    id: 'integrity',
+    label: 'Integrity Engine',
+    shortLabel: 'Integrity',
+    description: '6-stage verification gate',
+    group: 'intelligence',
+    icon: ClipboardCheck,
+  },
+  {
+    id: 'strips',
+    label: 'Strip DNA',
+    shortLabel: 'Strips',
+    description: 'Reagent batches & barcode verification',
+    group: 'intelligence',
+    icon: Barcode,
+  },
+  {
+    id: 'passports',
+    label: 'Result Passports',
+    shortLabel: 'Passports',
+    description: 'Cryptographic result verification',
+    group: 'intelligence',
+    icon: FileBadge2,
+  },
+  {
+    id: 'simulator',
+    label: 'Simulated Mode',
+    shortLabel: 'Simulator',
+    description: 'Training simulation without hardware',
+    group: 'intelligence',
+    icon: Cpu,
+  },
+  {
+    id: 'settings',
+    label: 'Settings',
+    shortLabel: 'Settings',
+    description: 'Appearance, hardware & profile',
+    group: 'governance',
+    icon: Settings,
+  },
 ];
+
+const MOBILE_TABS_BY_WORKSPACE: Record<DashboardWorkspace, NavSection[]> = {
+  hospital: ['home', 'patients', 'qr-scan', 'tests', 'reports'],
+  patient: ['home', 'my-qr', 'history', 'reports', 'profile'],
+  small_medical: ['home', 'walk-in', 'qr-scan', 'queue', 'inventory'],
+};
 
 export function AppShell({
   activeSection,
@@ -129,6 +466,10 @@ export function AppShell({
   const {
     notifications,
     queuedMeasurements,
+    workspaceMode,
+    previewWorkspace,
+    setPreviewWorkspace,
+    activeFacility,
     syncQueue,
     markNotificationRead,
     markAllNotificationsRead,
@@ -141,28 +482,40 @@ export function AppShell({
   const [syncError, setSyncError] = useState<string | null>(null);
   const notifContainerRef = useRef<HTMLDivElement>(null);
 
-  const navItems =
-    profile?.role === 'admin'
+  const canResearch = canAccessResearchAnalytics(profile?.role);
+
+  const baseNav =
+    workspaceMode === 'patient'
+      ? PATIENT_NAV
+      : workspaceMode === 'small_medical'
+        ? SMALL_MEDICAL_NAV
+        : HOSPITAL_NAV;
+
+  const navItems: NavItemMeta[] = [
+    ...baseNav.filter((item) => item.id !== 'research' || canResearch),
+    ...(profile?.role === 'admin'
       ? [
-          ...NAV_ITEMS,
           {
             id: 'admin' as NavSection,
-            label: 'Database Admin',
+            label: 'Platform Admin',
             shortLabel: 'Admin',
-            description: 'PostgreSQL health, RBAC & audit logs',
+            description: 'PostgreSQL health, multi-facility RBAC & logs',
+            group: 'governance' as const,
             icon: Database,
           },
         ]
-      : NAV_ITEMS;
+      : []),
+  ];
 
+  const mobilePrimaryTabs = MOBILE_TABS_BY_WORKSPACE[workspaceMode];
   const mobileSecondaryItems = navItems.filter(
-    (item) => !MOBILE_PRIMARY_TABS.includes(item.id),
+    (item) => !mobilePrimaryTabs.includes(item.id),
   );
 
   const unreadCount = notifications.filter((n) => !n.isRead).length;
   const activeNavMeta = navItems.find((i) => i.id === activeSection);
   const isSecondaryMobileRoute =
-    activeSection !== 'home' && !MOBILE_PRIMARY_TABS.includes(activeSection);
+    activeSection !== 'home' && !mobilePrimaryTabs.includes(activeSection);
 
   useEffect(() => {
     if (!notifOpen && !workspaceOpen) return;
@@ -196,8 +549,16 @@ export function AppShell({
   };
 
   const handleMobileBack = () => {
-    if (activeSection === 'simulator') {
+    if (activeSection === 'simulator' || activeSection === 'device-intelligence') {
       navigateAndClose('device');
+      return;
+    }
+    if (activeSection === 'strips') {
+      navigateAndClose('integrity');
+      return;
+    }
+    if (activeSection === 'passports') {
+      navigateAndClose('reports');
       return;
     }
     if (activeSection === 'settings') {
@@ -268,34 +629,57 @@ export function AppShell({
           className="flex-1 px-3 py-4 space-y-1 overflow-y-auto"
           aria-label="Primary Navigation"
         >
-          {navItems.map((item) => {
-            const Icon = item.icon;
-            const isActive = activeSection === item.id;
+          {(['core', 'intelligence', 'governance'] as const).map((groupKey) => {
+            const groupItems = navItems.filter((item) => item.group === groupKey);
+            if (groupItems.length === 0) return null;
+            const groupLabel =
+              groupKey === 'core'
+                ? workspaceMode === 'patient'
+                  ? 'Personal Health'
+                  : workspaceMode === 'small_medical'
+                    ? 'Centre Operations'
+                    : 'Clinical Core'
+                : groupKey === 'intelligence'
+                  ? 'Diagnostics & Devices'
+                  : 'Governance & Care';
             return (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => onNavigate(item.id)}
-                title={sidebarCollapsed ? item.label : undefined}
-                className={`relative w-full min-h-[42px] px-3 py-2 rounded-lg text-sm font-medium flex items-center gap-3 transition-colors whitespace-nowrap ${
-                  isActive
-                    ? 'text-white bg-white/12'
-                    : 'text-slate-300 hover:text-white hover:bg-white/[0.06]'
-                }`}
-              >
-                {isActive && (
-                  <motion.span
-                    layoutId="sidebarActiveIndicator"
-                    className="absolute inset-y-2 left-0 w-[3px] rounded-r bg-sky-400"
-                  />
+              <div key={groupKey} className="pt-2 first:pt-0 space-y-0.5">
+                {!sidebarCollapsed && (
+                  <div className="px-3 pb-1 text-[10px] font-mono uppercase tracking-wider text-slate-400/80">
+                    {groupLabel}
+                  </div>
                 )}
-                <Icon
-                  className={`w-4 h-4 shrink-0 ${
-                    isActive ? 'text-sky-300' : ''
-                  }`}
-                />
-                {!sidebarCollapsed && <span>{item.label}</span>}
-              </button>
+                {groupItems.map((item) => {
+                  const Icon = item.icon;
+                  const isActive = activeSection === item.id;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => onNavigate(item.id)}
+                      title={sidebarCollapsed ? item.label : undefined}
+                      className={`relative w-full min-h-[40px] px-3 py-1.5 rounded-lg text-sm font-medium flex items-center gap-3 transition-colors whitespace-nowrap ${
+                        isActive
+                          ? 'text-white bg-white/12'
+                          : 'text-slate-300 hover:text-white hover:bg-white/[0.06]'
+                      }`}
+                    >
+                      {isActive && (
+                        <motion.span
+                          layoutId="sidebarActiveIndicator"
+                          className="absolute inset-y-2 left-0 w-[3px] rounded-r bg-sky-400"
+                        />
+                      )}
+                      <Icon
+                        className={`w-4 h-4 shrink-0 ${
+                          isActive ? 'text-sky-300' : ''
+                        }`}
+                      />
+                      {!sidebarCollapsed && <span>{item.label}</span>}
+                    </button>
+                  );
+                })}
+              </div>
             );
           })}
         </nav>
@@ -378,23 +762,23 @@ export function AppShell({
                     </button>
                   )}
                 </div>
-                <div className="hidden sm:flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
+                  <div className="hidden sm:flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
                   <span className="font-medium text-slate-700 dark:text-slate-200">
                     {profile?.fullName || profile?.email}
                   </span>
-                  {profile?.patientCode && (
+                  {activeFacility && workspaceMode !== 'patient' && (
                     <>
                       <span aria-hidden="true">·</span>
-                      <span className="tabular-nums-mono">
-                        {profile.patientCode}
+                      <span className="truncate max-w-[160px]">
+                        {activeFacility.name}
                       </span>
                     </>
                   )}
-                  {profile?.role && profile.role !== 'consumer' && (
+                  {profile?.role && (
                     <>
                       <span aria-hidden="true">·</span>
                       <span className="font-mono uppercase text-[11px] text-[#005EB8] dark:text-sky-300 font-medium">
-                        {profile.role.replace('_', ' ')}
+                        {formatRoleLabel(profile.role)}
                       </span>
                     </>
                   )}
@@ -403,6 +787,22 @@ export function AppShell({
             </div>
 
             <div className="flex items-center gap-1.5 sm:gap-2.5 shrink-0">
+              {profile?.role === 'admin' && (
+                <select
+                  aria-label="Platform Admin Workspace Preview"
+                  value={previewWorkspace || workspaceMode}
+                  onChange={(e) => {
+                    const next = e.target.value as DashboardWorkspace;
+                    setPreviewWorkspace(next);
+                    onNavigate('home');
+                  }}
+                  className="hidden md:block h-9 px-2.5 rounded-lg border border-[#D5E0EC] dark:border-[#1E2E42] bg-[#F8FAFC] dark:bg-[#111B27] text-xs font-medium"
+                >
+                  <option value="hospital">Hospital View</option>
+                  <option value="patient">Patient View</option>
+                  <option value="small_medical">Medical Centre View</option>
+                </select>
+              )}
               {queuedMeasurements.length > 0 && (
                 <button
                   type="button"
@@ -702,8 +1102,9 @@ export function AppShell({
         className="lg:hidden fixed bottom-0 inset-x-0 z-40 pb-safe bg-white/95 dark:bg-[#0F1926]/95 backdrop-blur-md border-t border-[#D5E0EC] dark:border-[#1E2E42]"
       >
         <div className="h-[58px] grid grid-cols-5 items-center">
-          {MOBILE_PRIMARY_TABS.map((id) => {
-            const item = NAV_ITEMS.find((n) => n.id === id)!;
+          {mobilePrimaryTabs.map((id) => {
+            const item = navItems.find((n) => n.id === id) || navItems[0];
+            if (!item) return null;
             const Icon = item.icon;
             const isActive = activeSection === id && !workspaceOpen;
             return (

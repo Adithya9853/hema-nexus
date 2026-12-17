@@ -22,6 +22,7 @@ import {
   StatusBanner,
 } from '../components/ui/HemaPrimitives.tsx';
 import { useAuth } from '../contexts/AuthContext.tsx';
+import { useHemaData } from '../contexts/HemaDataContext.tsx';
 import { apiRequest } from '../services/api/client.ts';
 import type { NavSection } from '../types/hema.ts';
 
@@ -31,6 +32,7 @@ interface ProfilePageProps {
 
 export function ProfilePage({ onNavigate }: ProfilePageProps) {
   const { profile, updateProfile, signOutUser } = useAuth();
+  const { qrToken } = useHemaData();
   const [fullName, setFullName] = useState(profile?.fullName || '');
   const [phone, setPhone] = useState(profile?.phone || '');
   const [dateOfBirth, setDateOfBirth] = useState(profile?.dateOfBirth || '');
@@ -38,7 +40,6 @@ export function ProfilePage({ onNavigate }: ProfilePageProps) {
   const [savedNotice, setSavedNotice] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [qrDataUrl, setQrDataUrl] = useState<string | null>(null);
-  const [qrError, setQrError] = useState(false);
   const [copiedId, setCopiedId] = useState(false);
 
   const [hasLocalPassword, setHasLocalPassword] = useState<boolean | null>(null);
@@ -61,29 +62,25 @@ export function ProfilePage({ onNavigate }: ProfilePageProps) {
     }
   }, [profile]);
 
-  // Privacy-safe QR payload: encodes only non-sensitive Patient ID token & issuer,
-  // never unrestricted personal medical records.
+  // Privacy-safe QR payload: uses revocable cryptographic qrToken when issued,
+  // never exposes PII or medical measurements.
   useEffect(() => {
     if (!profile) return;
-    let cancelled = false;
-    setQrError(false);
-    setQrDataUrl(null);
-    const payload = JSON.stringify({
-      issuer: 'hema-nexus',
-      patientId: profile.patientCode,
-      verificationRequired: true,
-    });
+    if (qrToken && qrToken.status !== 'active') {
+      setQrDataUrl(null);
+      return;
+    }
+    const payload = qrToken
+      ? JSON.stringify({ v: 2, token: qrToken.token })
+      : JSON.stringify({
+          issuer: 'hema-nexus',
+          patientId: profile.patientCode,
+          verificationRequired: true,
+        });
     QRCode.toDataURL(payload, { width: 240, margin: 2 })
-      .then((dataUrl) => {
-        if (!cancelled) setQrDataUrl(dataUrl);
-      })
-      .catch(() => {
-        if (!cancelled) setQrError(true);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [profile]);
+      .then(setQrDataUrl)
+      .catch(() => setQrDataUrl(null));
+  }, [profile, qrToken]);
 
   const handleSavePassword = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -118,11 +115,6 @@ export function ProfilePage({ onNavigate }: ProfilePageProps) {
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (dateOfBirth && dateOfBirth > getLocalDateString()) {
-      setSavedNotice(null);
-      setErrorMsg('Date of birth cannot be in the future.');
-      return;
-    }
     setSaving(true);
     setSavedNotice(null);
     setErrorMsg(null);
@@ -145,26 +137,11 @@ export function ProfilePage({ onNavigate }: ProfilePageProps) {
   const handleCopyPatientId = async () => {
     if (!profile) return;
     try {
-      if (navigator.clipboard?.writeText) {
-        await navigator.clipboard.writeText(profile.patientCode);
-      } else {
-        const input = document.createElement('textarea');
-        input.value = profile.patientCode;
-        input.setAttribute('readonly', '');
-        input.style.position = 'fixed';
-        input.style.opacity = '0';
-        document.body.appendChild(input);
-        input.select();
-        const copied = document.execCommand('copy');
-        input.remove();
-        if (!copied) throw new Error('Clipboard access is unavailable.');
-      }
+      await navigator.clipboard.writeText(profile.patientCode);
       setCopiedId(true);
       window.setTimeout(() => setCopiedId(false), 1800);
-    } catch (err) {
-      setErrorMsg(
-        err instanceof Error ? err.message : 'Unable to copy Patient ID.',
-      );
+    } catch {
+      // Clipboard blocked
     }
   };
 
@@ -329,7 +306,6 @@ export function ProfilePage({ onNavigate }: ProfilePageProps) {
                   </label>
                   <input
                     type="date"
-                    max={getLocalDateString()}
                     value={dateOfBirth}
                     onChange={(e) => setDateOfBirth(e.target.value)}
                     className="w-full h-11 px-3 rounded-lg border border-[#D5E0EC] dark:border-[#24364D] bg-[#F8FAFC] dark:bg-[#0D1622] text-sm text-slate-900 dark:text-slate-100 focus:outline-none focus:border-[#005EB8] dark:focus:border-sky-400"
@@ -522,15 +498,11 @@ export function ProfilePage({ onNavigate }: ProfilePageProps) {
                   alt={`Patient verification QR code for ${profile.patientCode}`}
                   className="h-44 w-44 rounded-lg bg-white p-2 border border-sky-400/30"
                 />
-              ) : qrError ? (
-                <div className="h-44 w-44 rounded-lg border border-rose-400/40 bg-rose-950/25 flex items-center justify-center p-4 text-center text-xs text-rose-200">
-                  QR code could not be generated. Reload this page to retry.
-                </div>
               ) : (
                 <SkeletonBlock className="h-44 w-44" />
               )}
               <div className="mt-3 font-mono text-xs font-semibold text-sky-300">
-                {profile.patientCode}
+                {qrToken ? qrToken.token : profile.patientCode}
               </div>
 
               <div className="mt-4 w-full grid grid-cols-2 gap-2">
@@ -552,6 +524,15 @@ export function ProfilePage({ onNavigate }: ProfilePageProps) {
                   <span>Save QR</span>
                 </button>
               </div>
+              {onNavigate && (
+                <button
+                  type="button"
+                  onClick={() => onNavigate('my-qr')}
+                  className="mt-2 w-full min-h-[36px] px-3 py-1.5 rounded-lg border border-[#1E3F66] hover:bg-[#102944] text-xs font-medium text-sky-300"
+                >
+                  Manage, Rotate or Revoke QR Token
+                </button>
+              )}
             </div>
           </div>
 
@@ -565,12 +546,4 @@ export function ProfilePage({ onNavigate }: ProfilePageProps) {
       </div>
     </div>
   );
-}
-
-function getLocalDateString(): string {
-  const today = new Date();
-  const localToday = new Date(
-    today.getTime() - today.getTimezoneOffset() * 60_000,
-  );
-  return localToday.toISOString().slice(0, 10);
 }

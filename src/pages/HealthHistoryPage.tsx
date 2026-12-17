@@ -15,9 +15,11 @@ import {
   HemaCard,
   StatusBanner,
 } from '../components/ui/HemaPrimitives.tsx';
+import { useAuth } from '../contexts/AuthContext.tsx';
 import { useHemaData } from '../contexts/HemaDataContext.tsx';
 import type { MeasurementRecord } from '../types/hema.ts';
 import { formatReferenceRange } from '../utils/clinicalValidation.ts';
+import { isPatientRole } from '../utils/rbac.ts';
 import {
   formatDataSource,
   formatDateTime,
@@ -37,8 +39,10 @@ function parseLocalDateBoundary(dateStr: string, endOfDay: boolean): Date | null
 }
 
 export function HealthHistoryPage() {
+  const { profile } = useAuth();
   const { measurements, devices, patients, testCatalog, removeMeasurement } =
     useHemaData();
+  const patientOnly = isPatientRole(profile?.role);
 
   const [search, setSearch] = useState('');
   const [testFilter, setTestFilter] = useState('all');
@@ -467,7 +471,11 @@ export function HealthHistoryPage() {
                         >
                           Details
                         </button>
-                        {confirmDeleteId === m.id ? (
+                        {patientOnly && m.hospitalId !== null ? (
+                          <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
+                            Read-only
+                          </span>
+                        ) : confirmDeleteId === m.id ? (
                           <div className="flex items-center gap-1.5">
                             <button
                               type="button"
@@ -592,7 +600,11 @@ export function HealthHistoryPage() {
                             >
                               Details
                             </button>
-                            {confirmDeleteId === m.id ? (
+                            {patientOnly && m.hospitalId !== null ? (
+                              <span className="text-[11px] font-mono text-slate-400">
+                                Facility
+                              </span>
+                            ) : confirmDeleteId === m.id ? (
                               <div className="inline-flex items-center gap-1.5">
                                 <button
                                   type="button"

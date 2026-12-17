@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import {
+  Activity,
   Battery,
   Bluetooth,
   BluetoothConnected,
@@ -7,6 +8,7 @@ import {
   ClipboardList,
   Cpu,
   RefreshCw,
+  Server,
   Sliders,
   Trash2,
   Wrench,
@@ -17,15 +19,18 @@ import { validateBleUuid } from '../config/bleConfig.ts';
 import { useBle } from '../contexts/BleContext.tsx';
 import { useHemaData } from '../contexts/HemaDataContext.tsx';
 import { useSimulatedDevice } from '../contexts/SimulatedDeviceContext.tsx';
+import { raspberryPiAdapter } from '../services/device/raspberryPiAdapter.ts';
 import type { DeviceEventRecord } from '../types/hema.ts';
 import { formatDateTime } from '../utils/formatters.ts';
 
 interface DeviceManagementPageProps {
   onOpenSimulator?: () => void;
+  onOpenIntelligence?: () => void;
 }
 
 export function DeviceManagementPage({
   onOpenSimulator,
+  onOpenIntelligence,
 }: DeviceManagementPageProps) {
   const {
     state: bleState,
@@ -78,6 +83,43 @@ export function DeviceManagementPage({
   const [ctrlCharInput, setCtrlCharInput] = useState(
     config.controlCharacteristicUuid,
   );
+  const [showRpiGateway, setShowRpiGateway] = useState(false);
+  const [rpiEndpoint, setRpiEndpoint] = useState(
+    'http://hema-rpi-reader.local:8443',
+  );
+  const [rpiBusy, setRpiBusy] = useState(false);
+
+  const handleConnectRaspberryPi = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setRpiBusy(true);
+    setActionError(null);
+    setActionSuccess(null);
+    try {
+      const info = await raspberryPiAdapter.connect(rpiEndpoint);
+      await registerDevice({
+        deviceName: info.name,
+        deviceIdentifier: info.id,
+        deviceModel: 'Hema Nexus Raspberry Pi Reader v2',
+        firmwareVersion: info.firmwareVersion,
+        hardwareRevision: info.hardwareRevision,
+        connectionType: 'raspberry_pi',
+        transportType: 'raspberry_pi',
+        gatewayEndpoint: rpiEndpoint.trim(),
+      });
+      setActionSuccess(
+        `Connected and registered Raspberry Pi Reader ${info.name} (${info.id}).`,
+      );
+      setShowRpiGateway(false);
+    } catch (err) {
+      setActionError(
+        err instanceof Error
+          ? err.message
+          : 'Unable to reach Raspberry Pi diagnostic reader.',
+      );
+    } finally {
+      setRpiBusy(false);
+    }
+  };
 
   const handleScanAndConnect = async () => {
     setBusy(true);
@@ -271,14 +313,34 @@ export function DeviceManagementPage({
           </p>
         </div>
 
-        <button
-          type="button"
-          onClick={() => setShowBleAdvanced((s) => !s)}
-          className="min-h-[44px] px-4 py-2 rounded-lg border border-[#D5E0EC] dark:border-[#1E2E42] bg-white dark:bg-[#111B27] text-xs font-medium flex items-center justify-center gap-2 self-stretch sm:self-auto"
-        >
-          <Sliders className="w-3.5 h-3.5 text-[#005EB8] dark:text-sky-300" />
-          <span>ESP32 GATT Config</span>
-        </button>
+        <div className="flex flex-wrap items-center gap-2 self-stretch sm:self-auto">
+          {onOpenIntelligence && (
+            <button
+              type="button"
+              onClick={onOpenIntelligence}
+              className="min-h-[44px] px-4 py-2 rounded-lg border border-[#D5E0EC] dark:border-[#1E2E42] bg-white dark:bg-[#111B27] text-xs font-medium flex items-center justify-center gap-2"
+            >
+              <Activity className="w-3.5 h-3.5 text-teal-600 dark:text-teal-400" />
+              <span>Device Health Intelligence</span>
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => setShowRpiGateway((s) => !s)}
+            className="min-h-[44px] px-4 py-2 rounded-lg border border-[#D5E0EC] dark:border-[#1E2E42] bg-white dark:bg-[#111B27] text-xs font-medium flex items-center justify-center gap-2"
+          >
+            <Server className="w-3.5 h-3.5 text-[#005EB8] dark:text-sky-300" />
+            <span>Raspberry Pi Reader (hn-hw-v2)</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setShowBleAdvanced((s) => !s)}
+            className="min-h-[44px] px-4 py-2 rounded-lg border border-[#D5E0EC] dark:border-[#1E2E42] bg-white dark:bg-[#111B27] text-xs font-medium flex items-center justify-center gap-2"
+          >
+            <Sliders className="w-3.5 h-3.5 text-[#005EB8] dark:text-sky-300" />
+            <span>ESP32 GATT Config</span>
+          </button>
+        </div>
       </div>
 
       {/* Dedicated Simulated Device Mode Entry */}
@@ -306,7 +368,7 @@ export function DeviceManagementPage({
                 )}
               </div>
               <p className="mt-1 text-xs text-slate-700 dark:text-amber-100/80 leading-relaxed">
-                Test all 10 blood parameters and 5 physiological channels directly from your phone or laptop without a physical ESP32 unit. Readings are permanently flagged as{' '}
+                Test all 9 blood parameters and 4 vitals directly from your phone or laptop without a physical ESP32 unit. Readings are permanently flagged as{' '}
                 <span className="font-mono font-semibold">SIMULATED</span> and separated from real BLE hardware data.
               </p>
             </div>
@@ -626,6 +688,46 @@ export function DeviceManagementPage({
                 className="min-h-[44px] px-5 py-2 rounded-lg hn-btn-primary text-xs font-semibold"
               >
                 Save GATT Settings
+              </button>
+            </div>
+          </form>
+        </HemaCard>
+      )}
+
+      {/* Raspberry Pi Reader Architecture (`hn-hw-v2`) Panel */}
+      {showRpiGateway && (
+        <HemaCard className="p-4 sm:p-6">
+          <form onSubmit={handleConnectRaspberryPi} className="space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <div>
+                <h2 className="font-display text-base font-semibold flex items-center gap-2">
+                  <Server className="w-4 h-4 text-[#005EB8] dark:text-sky-300" />
+                  <span>Raspberry Pi Reader Gateway (hn-hw-v2)</span>
+                </h2>
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+                  Standardized hardware communication contract for next-generation Raspberry Pi diagnostic readers (optical strip scanner, micro-volume flow checks, and multi-channel ADCs). Fails transparently when physical hardware is offline.
+                </p>
+              </div>
+              <span className="font-mono text-[11px] uppercase text-[#005EB8] dark:text-sky-300 shrink-0">
+                Interface Ready · Awaiting Hardware
+              </span>
+            </div>
+
+            <div className="flex flex-col sm:flex-row gap-3">
+              <input
+                type="url"
+                required
+                value={rpiEndpoint}
+                onChange={(e) => setRpiEndpoint(e.target.value)}
+                placeholder="http://hema-rpi-reader.local:8443"
+                className="flex-1 h-11 px-3 rounded-lg border border-[#CBD5E1] dark:border-[#24364D] bg-[#F8FAFC] dark:bg-[#0D1622] text-sm font-mono"
+              />
+              <button
+                type="submit"
+                disabled={rpiBusy}
+                className="min-h-[44px] px-5 py-2 rounded-lg hn-btn-primary text-xs font-semibold disabled:opacity-50 whitespace-nowrap"
+              >
+                {rpiBusy ? 'Probing Gateway...' : 'Probe & Register Pi Reader'}
               </button>
             </div>
           </form>

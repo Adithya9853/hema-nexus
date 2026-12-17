@@ -1,5 +1,5 @@
 import { db } from './index.ts';
-import { testTypes, type ReferenceRangeConfig } from './schema.ts';
+import { stripProfiles, testTypes, type ReferenceRangeConfig } from './schema.ts';
 
 interface SeedTestType {
   slug: string;
@@ -388,7 +388,224 @@ export const DEFAULT_TEST_CATALOG: SeedTestType[] = [
   },
 ];
 
+export const DEFAULT_STRIP_PROFILES = [
+  {
+    stripCode: 'HN-STR-GLU-EC1',
+    testSlug: 'glucose',
+    manufacturer: 'Hema Diagnostics BioSystems',
+    productModel: 'HemaGluco-GOx Port 1 Cassette',
+    sensingTechnology: 'electrochemical',
+    readerProtocol: 'amperometric-gox-port1-v1',
+    calibrationProfileCode: 'CAL-GLU-EC1-STD',
+    requiredSampleType: 'Capillary Whole Blood (1.2 µL)',
+    compatibleReaderModels: [
+      'Hema Nexus Multi-Port v1',
+      'Hema Nexus Raspberry Pi Reader v2',
+      'Hema Nexus Simulator (ESP32-SIM)',
+    ],
+    compatibilityRestrictions: [
+      'Do not expose open vial > 60s to high humidity.',
+      'Single-use reagent enzymatic strip only.',
+    ],
+    supportedQcChecks: [
+      'Strip code match (Port 1)',
+      'Batch expiry & QC lot verification',
+      'Baseline electrode continuity check',
+    ],
+    isActive: true,
+  },
+  {
+    stripCode: 'HN-STR-HGB-OP5',
+    testSlug: 'hemoglobin',
+    manufacturer: 'Hema Diagnostics BioSystems',
+    productModel: 'HemaOptix-Hb Microcuvette Port 5',
+    sensingTechnology: 'optical',
+    readerProtocol: 'dual-wavelength-540-880nm-port5',
+    calibrationProfileCode: 'CAL-HGB-OP5-STD',
+    requiredSampleType: 'Capillary / Venous Whole Blood (10 µL)',
+    compatibleReaderModels: [
+      'Hema Nexus Multi-Port v1',
+      'Hema Nexus Raspberry Pi Reader v2',
+      'Hema Nexus Simulator (ESP32-SIM)',
+    ],
+    compatibilityRestrictions: [
+      'Bubble-free microcuvette chamber fill required.',
+      'Not compatible with electrochemical ports 1 or 4.',
+    ],
+    supportedQcChecks: [
+      'Optical dark-current baseline',
+      'Dual-wavelength reference check',
+      'Microcuvette lot expiry check',
+    ],
+    isActive: true,
+  },
+  {
+    stripCode: 'HN-STR-CHOL-PH2',
+    testSlug: 'cholesterol',
+    manufacturer: 'Hema Diagnostics BioSystems',
+    productModel: 'HemaLipid-Chol Reflectance Strip Port 2',
+    sensingTechnology: 'photometric',
+    readerProtocol: 'reflectance-photometry-port2',
+    calibrationProfileCode: 'CAL-CHOL-PH2-PRELIM',
+    requiredSampleType: 'Capillary / Serum (15 µL)',
+    compatibleReaderModels: [
+      'Hema Nexus Raspberry Pi Reader v2',
+      'Hema Nexus Simulator (ESP32-SIM)',
+    ],
+    compatibilityRestrictions: [
+      'Hardware optical curve calibration pending for ESP32 v1; supported on Simulator & RPi R&D bench.',
+    ],
+    supportedQcChecks: [
+      'Optical blank reflectance verification',
+      'Lot expiry & cold-chain flag',
+    ],
+    isActive: true,
+  },
+  {
+    stripCode: 'HN-STR-TRIG-PH3',
+    testSlug: 'triglycerides',
+    manufacturer: 'Hema Diagnostics BioSystems',
+    productModel: 'HemaLipid-TG Enzymatic Strip Port 3',
+    sensingTechnology: 'photometric',
+    readerProtocol: 'colorimetric-port3-v1',
+    calibrationProfileCode: 'CAL-TRIG-PH3-PRELIM',
+    requiredSampleType: 'Fasting Capillary / Serum (15 µL)',
+    compatibleReaderModels: [
+      'Hema Nexus Raspberry Pi Reader v2',
+      'Hema Nexus Simulator (ESP32-SIM)',
+    ],
+    compatibilityRestrictions: ['Requires >= 8h fasting context for standard baseline interpretation.'],
+    supportedQcChecks: ['Colorimetric baseline verification', 'Batch expiry check'],
+    isActive: true,
+  },
+  {
+    stripCode: 'HN-STR-UA-EC4',
+    testSlug: 'uric_acid',
+    manufacturer: 'Hema Diagnostics BioSystems',
+    productModel: 'HemaUric-EC Port 4 Strip',
+    sensingTechnology: 'electrochemical',
+    readerProtocol: 'uricase-amperometric-port4',
+    calibrationProfileCode: 'CAL-UA-EC4-PRELIM',
+    requiredSampleType: 'Capillary Whole Blood (2.0 µL)',
+    compatibleReaderModels: [
+      'Hema Nexus Multi-Port v1',
+      'Hema Nexus Raspberry Pi Reader v2',
+      'Hema Nexus Simulator (ESP32-SIM)',
+    ],
+    compatibilityRestrictions: ['Port 4 firmware clinical curve pending multi-lot approval.'],
+    supportedQcChecks: ['Electrode blank continuity', 'Batch expiry check'],
+    isActive: true,
+  },
+  {
+    stripCode: 'HN-STR-CREA-EC8',
+    testSlug: 'creatinine',
+    manufacturer: 'Hema Diagnostics BioSystems',
+    productModel: 'HemaRenal-Cr Port 8 Strip',
+    sensingTechnology: 'electrochemical',
+    readerProtocol: 'creatininase-amperometric-port8',
+    calibrationProfileCode: 'CAL-CREA-EC8-PRELIM',
+    requiredSampleType: 'Whole Blood / Plasma (3.0 µL)',
+    compatibleReaderModels: [
+      'Hema Nexus Raspberry Pi Reader v2',
+      'Hema Nexus Simulator (ESP32-SIM)',
+    ],
+    compatibilityRestrictions: ['Multi-lot clinical validation ongoing.'],
+    supportedQcChecks: ['Enzymatic baseline offset check', 'Batch expiry check'],
+    isActive: true,
+  },
+  {
+    stripCode: 'HN-STR-UREA-EC9',
+    testSlug: 'urea',
+    manufacturer: 'Hema Diagnostics BioSystems',
+    productModel: 'HemaRenal-Urea Port 9 Strip',
+    sensingTechnology: 'electrochemical',
+    readerProtocol: 'urease-conductimetric-port9',
+    calibrationProfileCode: 'CAL-UREA-EC9-PRELIM',
+    requiredSampleType: 'Whole Blood / Serum (3.0 µL)',
+    compatibleReaderModels: [
+      'Hema Nexus Raspberry Pi Reader v2',
+      'Hema Nexus Simulator (ESP32-SIM)',
+    ],
+    compatibilityRestrictions: ['Port 9 conductimetric calibration pending multi-lot confirmation.'],
+    supportedQcChecks: ['Conductimetric reference cell check', 'Batch expiry check'],
+    isActive: true,
+  },
+  {
+    stripCode: 'HN-SEN-BP-CUFF',
+    testSlug: 'blood_pressure',
+    manufacturer: 'Hema Nexus Hardware Division',
+    productModel: 'Oscillometric Clinical Cuff Assembly',
+    sensingTechnology: 'cuff_oscillometric',
+    readerProtocol: 'ble-sig-0x1810-and-rpi-adc',
+    calibrationProfileCode: 'CAL-BP-CUFF-STD',
+    requiredSampleType: 'Non-invasive Arterial Oscillometry',
+    compatibleReaderModels: [
+      'Hema Nexus Multi-Port v1',
+      'Hema Nexus Raspberry Pi Reader v2',
+      'Hema Nexus Simulator (ESP32-SIM)',
+    ],
+    compatibilityRestrictions: ['Cuff size must match upper-arm circumference (22–42 cm).'],
+    supportedQcChecks: ['Zero-pressure transducer check', 'Pneumatic leak verification'],
+    isActive: true,
+  },
+  {
+    stripCode: 'HN-SEN-SPO2-OPT',
+    testSlug: 'spo2',
+    manufacturer: 'Hema Nexus Hardware Division',
+    productModel: 'Dual-LED Finger Pulse Oximeter Bay',
+    sensingTechnology: 'optical',
+    readerProtocol: 'ble-sig-0x1822-and-rpi-ppg',
+    calibrationProfileCode: 'CAL-SPO2-OPT-STD',
+    requiredSampleType: 'Non-invasive Optical PPG (Red/IR)',
+    compatibleReaderModels: [
+      'Hema Nexus Multi-Port v1',
+      'Hema Nexus Raspberry Pi Reader v2',
+      'Hema Nexus Simulator (ESP32-SIM)',
+    ],
+    compatibilityRestrictions: ['Cold extremities or excessive motion degrades perfusion index.'],
+    supportedQcChecks: ['LED emitter intensity check', 'Ambient light rejection check'],
+    isActive: true,
+  },
+  {
+    stripCode: 'HN-SEN-TEMP-PRB',
+    testSlug: 'temperature',
+    manufacturer: 'Hema Nexus Hardware Division',
+    productModel: 'Port 7 Clinical Thermistor Probe',
+    sensingTechnology: 'thermal_probe',
+    readerProtocol: 'ble-sig-0x1809-port7',
+    calibrationProfileCode: 'CAL-TEMP-PRB-STD',
+    requiredSampleType: 'Oral / Axillary Probe Sleeve Contact',
+    compatibleReaderModels: [
+      'Hema Nexus Multi-Port v1',
+      'Hema Nexus Raspberry Pi Reader v2',
+      'Hema Nexus Simulator (ESP32-SIM)',
+    ],
+    compatibilityRestrictions: ['Apply single-use sanitary sheath before each measurement.'],
+    supportedQcChecks: ['Thermistor bridge resistance check', 'Equilibrium delta check'],
+    isActive: true,
+  },
+];
+
 let seedPromise: Promise<void> | null = null;
+let stripSeedPromise: Promise<void> | null = null;
+
+export async function ensureStripCatalogSeeded(): Promise<void> {
+  if (!stripSeedPromise) {
+    stripSeedPromise = (async () => {
+      try {
+        await db
+          .insert(stripProfiles)
+          .values(DEFAULT_STRIP_PROFILES)
+          .onConflictDoNothing({ target: stripProfiles.stripCode });
+      } catch (error) {
+        stripSeedPromise = null;
+        console.error('Error seeding strip profiles:', error);
+        throw new Error('Failed to load Strip DNA catalog.', { cause: error });
+      }
+    })();
+  }
+  return stripSeedPromise;
+}
 
 export async function ensureTestCatalogSeeded(): Promise<void> {
   if (!seedPromise) {
@@ -398,6 +615,7 @@ export async function ensureTestCatalogSeeded(): Promise<void> {
           .insert(testTypes)
           .values(DEFAULT_TEST_CATALOG)
           .onConflictDoNothing({ target: testTypes.slug });
+        await ensureStripCatalogSeeded();
       } catch (error) {
         seedPromise = null;
         console.error('Error seeding test catalog:', error);

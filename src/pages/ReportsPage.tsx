@@ -6,6 +6,7 @@ import {
   FileText,
   Search,
   Share2,
+  ShieldCheck,
   Trash2,
   X,
 } from 'lucide-react';
@@ -24,18 +25,30 @@ import {
   formatDateTime,
   formatMeasurementValue,
   getStatusDisplay,
+  getVerificationStatusDisplay,
 } from '../utils/formatters.ts';
+import { isPatientRole } from '../utils/rbac.ts';
 
-export function ReportsPage() {
+interface ReportsPageProps {
+  onOpenPassport?: (passportCode: string) => void;
+}
+
+export function ReportsPage({ onOpenPassport }: ReportsPageProps) {
   const { profile } = useAuth();
   const {
     measurements,
     patients,
     reports,
     testCatalog,
+    passports,
     generateReport,
     removeReport,
   } = useHemaData();
+
+  const passportByMeasId = useMemo(
+    () => new Map(passports.map((p) => [p.measurementId, p])),
+    [passports],
+  );
 
   const [title, setTitle] = useState('Hema Nexus Personal Health Summary');
   const [summaryNotes, setSummaryNotes] = useState('');
@@ -171,6 +184,7 @@ export function ReportsPage() {
         measurements: data.measurements,
         profile,
         testCatalog,
+        passports,
       });
       pdf.save(`${data.report.reportCode}.pdf`);
       setStatusMsg(`Downloaded ${data.report.reportCode}.pdf`);
@@ -195,6 +209,7 @@ export function ReportsPage() {
             measurements: data.measurements,
             profile,
             testCatalog,
+            passports,
           });
           const pdfBlob = pdf.output('blob');
           const pdfFile = new File([pdfBlob], `${report.reportCode}.pdf`, {
@@ -516,7 +531,11 @@ export function ReportsPage() {
                     >
                       <Share2 className="w-4 h-4" />
                     </button>
-                    {confirmDeleteId === r.id ? (
+                    {isPatientRole(profile?.role) && r.hospitalId !== null ? (
+                      <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400 px-2">
+                        Facility Read-Only
+                      </span>
+                    ) : confirmDeleteId === r.id ? (
                       <div className="flex items-center gap-1.5">
                         <button
                           type="button"
@@ -661,21 +680,48 @@ export function ReportsPage() {
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-[#D5E0EC]">
-                    {previewData.measurements.map((m) => (
-                      <tr key={m.id}>
-                        <td className="py-2.5 px-3 font-medium">{m.testName}</td>
-                        <td className="py-2.5 px-3 font-mono font-semibold">
-                          {formatMeasurementValue(m)} {m.unit}
-                        </td>
-                        <td className="py-2.5 px-3">
-                          {getStatusDisplay(m.status).glyph}{' '}
-                          {getStatusDisplay(m.status).label}
-                        </td>
-                        <td className="py-2.5 px-3 text-right font-mono text-slate-500">
-                          {formatDateTime(m.measuredAt)}
-                        </td>
-                      </tr>
-                    ))}
+                    {previewData.measurements.map((m) => {
+                      const passport = passportByMeasId.get(m.id);
+                      const verif = getVerificationStatusDisplay(
+                        m.verificationStatus ||
+                          (m.isSimulated ? 'SIMULATED' : 'VERIFIED'),
+                      );
+                      return (
+                        <tr key={m.id}>
+                          <td className="py-2.5 px-3">
+                            <div className="font-medium">{m.testName}</div>
+                            <div className="text-[11px] font-mono text-slate-500 flex items-center gap-1.5 mt-0.5">
+                              <span className={verif.textClass}>
+                                {verif.glyph} {verif.label}
+                              </span>
+                              {passport && onOpenPassport && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setPreviewData(null);
+                                    onOpenPassport(passport.passportCode);
+                                  }}
+                                  className="text-[#005EB8] hover:underline inline-flex items-center gap-0.5"
+                                >
+                                  <ShieldCheck className="w-3 h-3" />
+                                  <span>{passport.passportCode}</span>
+                                </button>
+                              )}
+                            </div>
+                          </td>
+                          <td className="py-2.5 px-3 font-mono font-semibold">
+                            {formatMeasurementValue(m)} {m.unit}
+                          </td>
+                          <td className="py-2.5 px-3">
+                            {getStatusDisplay(m.status).glyph}{' '}
+                            {getStatusDisplay(m.status).label}
+                          </td>
+                          <td className="py-2.5 px-3 text-right font-mono text-slate-500">
+                            {formatDateTime(m.measuredAt)}
+                          </td>
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>

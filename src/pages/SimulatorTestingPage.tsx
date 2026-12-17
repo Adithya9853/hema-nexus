@@ -103,6 +103,7 @@ export function SimulatorTestingPage({
     testSessions,
     measurements,
     auditLogs,
+    passports,
     registerDevice,
     updateDeviceStatus,
     logDeviceEvent,
@@ -344,6 +345,8 @@ export function SimulatorTestingPage({
           deviceId: simDeviceId,
           patientRecordId,
           sessionId: activeSessionId,
+          fastingStatus: 'random',
+          verificationStatus: 'SIMULATED',
           notes: `SIMULATED (${sampleMode.toUpperCase()}) · ${selectedPatient ? `UHID ${selectedPatient.uhid}` : 'Self Profile'}`,
           rawPacketHex: packet.rawPacketHex,
           explicitIdempotencyKey: dupKey,
@@ -472,6 +475,7 @@ export function SimulatorTestingPage({
       measurements: reportMeasurements,
       profile,
       testCatalog,
+      passports,
     });
     pdf.save(`${report.reportCode}.pdf`);
   };
@@ -937,21 +941,21 @@ export function SimulatorTestingPage({
                   className="w-full sm:w-auto min-h-[44px] px-4 py-2 rounded-lg hn-btn-primary text-sm font-medium flex items-center justify-center gap-2 disabled:opacity-50 whitespace-nowrap"
                 >
                   <Layers className="w-4 h-4 shrink-0" />
-                  <span>Run Complete 15-Parameter Session</span>
+                  <span>Run Complete 13-Parameter Session</span>
                 </button>
               </div>
             </HemaCard>
           </section>
 
-          {/* All blood assay channels + physiological vitals */}
+          {/* 9 Blood Parameters + 4 Vitals Interactive Test Selector */}
           <HemaCard className="p-4 sm:p-5">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-4">
               <div>
                 <h2 className="font-display text-base font-semibold text-slate-900 dark:text-slate-100">
-                  3. Diagnostic Test Panel (10 Blood Parameters + 5 Physiological Channels)
+                  3. Diagnostic Test Panel (9 Blood Parameters + 4 Vitals)
                 </h2>
                 <p className="text-xs text-slate-500 dark:text-slate-400">
-                  Tap any parameter to target it for single-test simulation, or run the full 15-channel session above. ECG simulation records a rate only; it does not generate a waveform.
+                  Tap any parameter to target it for single-test simulation, or run the full 13-parameter session above.
                 </p>
               </div>
             </div>
@@ -1593,7 +1597,7 @@ export function SimulatorTestingPage({
 
             {testSessions.length === 0 ? (
               <div className="p-6 text-center text-xs text-slate-500 dark:text-slate-400">
-                Run a single or 15-parameter simulated test session to track full diagnostic session lifecycles.
+                Run a single or 13-parameter simulated test session to track full diagnostic session lifecycles.
               </div>
             ) : (
               <div className="max-h-60 overflow-y-auto divide-y divide-[#D5E0EC] dark:divide-[#1E2E42] text-xs">

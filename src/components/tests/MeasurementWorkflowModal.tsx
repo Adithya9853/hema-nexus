@@ -8,6 +8,8 @@ import {
   ClipboardCheck,
   Download,
   FileText,
+  RefreshCw,
+  ShieldCheck,
   TrendingDown,
   TrendingUp,
   X,
@@ -15,8 +17,14 @@ import {
 import { useAuth } from '../../contexts/AuthContext.tsx';
 import { useBle } from '../../contexts/BleContext.tsx';
 import { useHemaData } from '../../contexts/HemaDataContext.tsx';
+import { evaluateIntegrityStages } from '../../services/integrity/diagnosticIntegrityEngine.ts';
 import { generateClinicalPdfReport } from '../../services/reports/pdfGenerator.ts';
-import type { MeasurementRecord, TestTypeRecord } from '../../types/hema.ts';
+import type {
+  FastingStatus,
+  MeasurementRecord,
+  ResultPassportRecord,
+  TestTypeRecord,
+} from '../../types/hema.ts';
 import {
   classifyMeasurementStatus,
   formatReferenceRange,
@@ -26,7 +34,9 @@ import {
   formatDateTime,
   formatMeasurementValue,
   getStatusDisplay,
+  getVerificationStatusDisplay,
 } from '../../utils/formatters.ts';
+import { isAnyStaffRole } from '../../utils/rbac.ts';
 
 type WorkflowStep =
   | 'select'
@@ -40,29 +50,35 @@ type WorkflowStep =
 interface MeasurementWorkflowModalProps {
   test: TestTypeRecord;
   initialMode?: 'ble' | 'manual';
+  initialPatientRecordId?: number | null;
+  initialSessionId?: number | null;
   onClose: () => void;
   onGoToDevice: () => void;
   onOpenSimulator?: () => void;
   onSelectTest?: (test: TestTypeRecord) => void;
   onGoToReports?: () => void;
+  onGoToPassport?: (passportCode: string) => void;
 }
 
 const STEP_PILLS: { id: WorkflowStep; label: string }[] = [
   { id: 'select', label: '1. Select' },
-  { id: 'prep', label: '2. Prep' },
+  { id: 'prep', label: '2. Prep & DNA' },
   { id: 'readiness', label: '3. Input' },
-  { id: 'results', label: '4. Result' },
-  { id: 'saved', label: '5. Report' },
+  { id: 'results', label: '4. Verify' },
+  { id: 'saved', label: '5. Passport' },
 ];
 
 export function MeasurementWorkflowModal({
   test,
   initialMode,
+  initialPatientRecordId = null,
+  initialSessionId = null,
   onClose,
   onGoToDevice,
   onOpenSimulator,
   onSelectTest,
   onGoToReports,
+  onGoToPassport,
 }: MeasurementWorkflowModalProps) {
   const { profile } = useAuth();
   const {
@@ -74,11 +90,21 @@ export function MeasurementWorkflowModal({
   } = useBle();
   const {
     devices,
+    patients,
+    calibrations,
     measurements,
     testCatalog,
+    stripProfiles,
+    stripBatches,
+    passports,
+    isTestAuthorizedForFacility,
     recordMeasurement,
+    recordIntegrityEvent,
     generateReport,
   } = useHemaData();
+
+  const isStaff = isAnyStaffRole(profile?.role);
+  const facilityAuthorized = isTestAuthorizedForFacility(test.slug);
 
   const isHardwareComingSoon =
     test.availabilityStatus === 'coming_soon' ||
@@ -93,9 +119,19 @@ export function MeasurementWorkflowModal({
         : 'manual',
   );
   const [step, setStep] = useState<WorkflowStep>('select');
+  const [patientRecordId, setPatientRecordId] = useState<string>(
+    initialPatientRecordId ? String(initialPatientRecordId) : '',
+  );
   const [primaryInput, setPrimaryInput] = useState('');
   const [secondaryInput, setSecondaryInput] = useState('');
   const [notes, setNotes] = useState('');
+  const [fastingStatus, setFastingStatus] = useState<FastingStatus>(
+    test.category === 'blood' ? 'fasting' : 'not_applicable',
+  );
+  const [selectedBatchId, setSelectedBatchId] = useState<string>('');
+  const [sampleTypeConfirmed, setSampleTypeConfirmed] = useState(true);
+  const [stripDamaged, setStripDamaged] = useState(false);
+  const [retestOfEventId, setRetestOfEventId] = useState<number | null>(null);
   const [rawPacketHex, setRawPacketHex] = useState<string | null>(null);
   const [capturedAt, setCapturedAt] = useState<string>(
     () => new Date().toISOString(),
@@ -109,6 +145,8 @@ export function MeasurementWorkflowModal({
   const [savedRecord, setSavedRecord] = useState<MeasurementRecord | null>(
     null,
   );
+  const [mintedPassport, setMintedPassport] =
+    useState<ResultPassportRecord | null>(null);
 
   useEffect(() => {
     const handleEsc = (e: KeyboardEvent) => {
@@ -161,6 +199,76 @@ export function MeasurementWorkflowModal({
     const diff = parsedPrimary - priorReading.measuredValue;
     return Number(diff.toFixed(2));
   }, [priorReading, parsedPrimary]);
+
+  const pairedDevice = useMemo(
+    () =>
+      deviceInfo
+        ? devices.find((d) => d.deviceIdentifier === deviceInfo.id) || null
+        : null,
+    [deviceInfo, devices],
+  );
+
+  const matchingStripProfile = useMemo(
+    () => stripProfiles.find((p) => p.testSlug === test.slug) || null,
+    [stripProfiles, test.slug],
+  );
+
+  const matchingStripBatches = useMemo(() => {
+    return stripBatches.filter(
+      (b) =>
+        b.profile?.testSlug === test.slug ||
+        (matchingStripProfile && b.stripProfileId === matchingStripProfile.id),
+    );
+  }, [stripBatches, test.slug, matchingStripProfile]);
+
+  const selectedStripBatch = useMemo(
+    () =>
+      selectedBatchId
+        ? matchingStripBatches.find((b) => String(b.id) === selectedBatchId) ||
+          null
+        : null,
+    [selectedBatchId, matchingStripBatches],
+  );
+
+  const latestDeviceCal = useMemo(() => {
+    if (!pairedDevice) return null;
+    return calibrations.find((c) => c.deviceId === pairedDevice.id) || null;
+  }, [pairedDevice, calibrations]);
+
+  const integrityEvaluation = useMemo(() => {
+    return evaluateIntegrityStages({
+      testMeta: test,
+      dataSource: mode === 'ble' ? 'ble_device' : 'manual_entry',
+      device: mode === 'ble' ? pairedDevice : null,
+      stripProfile: matchingStripProfile,
+      stripBatch: selectedStripBatch,
+      calibrationRecord: latestDeviceCal,
+      sampleInput: {
+        stripDamaged,
+        simulatedSampleFault: 'none',
+        sampleTypeConfirmed,
+        hardwareSensorsAvailable: false,
+      },
+      measuredValue:
+        primaryInput.trim() !== '' && Number.isFinite(parsedPrimary)
+          ? parsedPrimary
+          : null,
+      secondaryValue: parsedSecondary,
+      barcodeScannedManuallyOrSim: selectedStripBatch?.barcodePayload || null,
+    });
+  }, [
+    test,
+    mode,
+    pairedDevice,
+    matchingStripProfile,
+    selectedStripBatch,
+    latestDeviceCal,
+    stripDamaged,
+    sampleTypeConfirmed,
+    primaryInput,
+    parsedPrimary,
+    parsedSecondary,
+  ]);
 
   const calmGuidance = useMemo(() => {
     if (!previewStatus) return '';
@@ -246,13 +354,90 @@ export function MeasurementWorkflowModal({
     setStep('completed');
   };
 
-  const handleSave = async () => {
+  const handleLogRejectedAttemptAndRetest = async () => {
     setSaving(true);
     setErrorMsg(null);
     try {
-      const pairedDevice = deviceInfo
-        ? devices.find((d) => d.deviceIdentifier === deviceInfo.id) || null
-        : null;
+      const ev = await recordIntegrityEvent({
+        testSlug: test.slug,
+        dataSource: mode === 'ble' ? 'ble_device' : 'manual_entry',
+        isSimulated: false,
+        overallStatus: 'REJECTED',
+        stageSummary: {
+          stages: integrityEvaluation.stages,
+          stripCode: matchingStripProfile?.stripCode || null,
+          lotNumber: selectedStripBatch?.lotNumber || null,
+          retestRecommended: true,
+        },
+        failureReasons: integrityEvaluation.failureReasons,
+        deviceId: mode === 'ble' && pairedDevice ? pairedDevice.id : null,
+        stripBatchId: selectedStripBatch?.id ?? null,
+        retestOfEventId,
+        releasedToHistory: false,
+      });
+      setRetestOfEventId(ev.id);
+      setStripDamaged(false);
+      setSampleTypeConfirmed(true);
+      setPrimaryInput('');
+      setSecondaryInput('');
+      setStep('prep');
+      setErrorMsg(
+        `Preserved blocked attempt (${ev.verificationCode}). Prepare a clean strip/sample and continue controlled retest.`,
+      );
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error
+          ? err.message
+          : 'Unable to log rejected integrity attempt.',
+      );
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleSave = async () => {
+    if (!facilityAuthorized) {
+      setErrorMsg(
+        `Diagnostic test "${test.testName}" is outside your facility's authorized scope.`,
+      );
+      return;
+    }
+    if (!integrityEvaluation.canReleaseResult) {
+      setErrorMsg(
+        integrityEvaluation.failureReasons[0] ||
+          'Integrity verification blocked release. Preserve this attempt and initiate a controlled retest.',
+      );
+      return;
+    }
+
+    const parsedPatientId = patientRecordId ? Number(patientRecordId) : null;
+
+    setSaving(true);
+    setErrorMsg(null);
+    try {
+      let createdEventId: number | null = null;
+      try {
+        const ev = await recordIntegrityEvent({
+          testSlug: test.slug,
+          dataSource: mode === 'ble' ? 'ble_device' : 'manual_entry',
+          isSimulated: false,
+          overallStatus: integrityEvaluation.overallStatus,
+          stageSummary: {
+            stages: integrityEvaluation.stages,
+            stripCode: matchingStripProfile?.stripCode || null,
+            lotNumber: selectedStripBatch?.lotNumber || null,
+          },
+          failureReasons: integrityEvaluation.failureReasons,
+          sessionId: initialSessionId ?? null,
+          deviceId: mode === 'ble' && pairedDevice ? pairedDevice.id : null,
+          stripBatchId: selectedStripBatch?.id ?? null,
+          retestOfEventId,
+          releasedToHistory: true,
+        });
+        createdEventId = ev.id;
+      } catch {
+        // Non-blocking if integrity event logging encounters transient issue
+      }
 
       const result = await recordMeasurement({
         testType: test.slug,
@@ -261,11 +446,18 @@ export function MeasurementWorkflowModal({
         measuredAt: capturedAt,
         dataSource: mode === 'ble' ? 'ble_device' : 'manual_entry',
         deviceId: mode === 'ble' && pairedDevice ? pairedDevice.id : null,
+        patientRecordId: parsedPatientId,
+        sessionId: initialSessionId ?? null,
+        stripBatchId: selectedStripBatch?.id ?? null,
+        fastingStatus,
+        integrityEventId: createdEventId,
+        verificationStatus: integrityEvaluation.overallStatus,
         notes: notes.trim() || null,
         rawPacketHex,
       });
 
       setSavedRecord(result.saved);
+      setMintedPassport(result.passport ?? null);
       setSaveOutcome(result.queued ? 'queued' : 'saved');
       setStep('saved');
     } catch (err) {
@@ -284,9 +476,12 @@ export function MeasurementWorkflowModal({
     setExportingPdf(true);
     setErrorMsg(null);
     try {
+      const parsedPatientId = patientRecordId ? Number(patientRecordId) : null;
       const created = await generateReport({
         title: `${test.testName} Clinical Result`,
         measurementIds: [savedRecord.id],
+        patientRecordId: parsedPatientId,
+        sessionId: initialSessionId ?? null,
         summaryNotes: notes.trim() || null,
       });
       const pdf = await generateClinicalPdfReport({
@@ -294,6 +489,7 @@ export function MeasurementWorkflowModal({
         measurements: created.measurements,
         profile,
         testCatalog,
+        passports: mintedPassport ? [mintedPassport, ...passports] : passports,
       });
       pdf.save(`${created.report.reportCode}.pdf`);
     } catch (err) {
@@ -392,6 +588,35 @@ export function MeasurementWorkflowModal({
                 exit={{ opacity: 0 }}
                 className="space-y-4"
               >
+                {isStaff && patients.length > 0 && (
+                  <div>
+                    <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1.5">
+                      Patient Chart Assignment
+                    </label>
+                    <select
+                      value={patientRecordId}
+                      onChange={(e) => setPatientRecordId(e.target.value)}
+                      className="w-full h-11 px-3 rounded-lg border border-[#CBD5E1] dark:border-[#24364D] bg-[#F8FAFC] dark:bg-[#0D1622] text-sm"
+                    >
+                      <option value="">Operator Self-Test / Unassigned</option>
+                      {patients.map((p) => (
+                        <option key={p.id} value={p.id}>
+                          {p.fullName} ({p.uhid})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+
+                {!facilityAuthorized && (
+                  <div
+                    role="alert"
+                    className="p-3.5 rounded-lg border border-rose-300 dark:border-rose-500/40 bg-rose-50 dark:bg-rose-950/35 text-xs text-rose-800 dark:text-rose-200"
+                  >
+                    This diagnostic test ({test.testName}) is outside your facility&apos;s authorized testing scope.
+                  </div>
+                )}
+
                 {onSelectTest && testCatalog.length > 1 && (
                   <div>
                     <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1.5">
@@ -523,8 +748,9 @@ export function MeasurementWorkflowModal({
 
                   <button
                     type="button"
+                    disabled={!facilityAuthorized}
                     onClick={() => setStep('prep')}
-                    className="w-full sm:w-auto min-h-[44px] px-5 py-2.5 rounded-lg hn-btn-primary text-sm font-semibold"
+                    className="w-full sm:w-auto min-h-[44px] px-5 py-2.5 rounded-lg hn-btn-primary text-sm font-semibold disabled:opacity-45"
                   >
                     Continue
                   </button>
@@ -560,17 +786,108 @@ export function MeasurementWorkflowModal({
                   </ol>
                 </div>
 
-                <div className="p-3.5 rounded-lg bg-[#F8FAFC] dark:bg-[#0D1622] border border-[#D5E0EC] dark:border-[#1E2E42] text-xs">
-                  <span className="text-slate-500 dark:text-slate-400">
-                    Reference Range:{' '}
-                  </span>
-                  <span className="font-semibold tabular-nums-mono">
-                    {formatReferenceRange(
-                      test.referenceRangeConfig,
-                      test.unit,
-                      test.secondaryUnit,
+                <div className="p-3.5 rounded-lg bg-[#F8FAFC] dark:bg-[#0D1622] border border-[#D5E0EC] dark:border-[#1E2E42] text-xs space-y-1.5">
+                  <div>
+                    <span className="text-slate-500 dark:text-slate-400">
+                      Reference Range:{' '}
+                    </span>
+                    <span className="font-semibold tabular-nums-mono">
+                      {formatReferenceRange(
+                        test.referenceRangeConfig,
+                        test.unit,
+                        test.secondaryUnit,
+                      )}
+                    </span>
+                  </div>
+                  {matchingStripProfile && (
+                    <div className="text-[11px] text-slate-600 dark:text-slate-300">
+                      Strip DNA: <span className="font-mono font-semibold">{matchingStripProfile.stripCode}</span> · {matchingStripProfile.requiredSampleType}
+                    </div>
+                  )}
+                </div>
+
+                {/* Strip Lot, Fasting & Sample Integrity Check */}
+                <div className="p-3.5 rounded-lg border border-[#D5E0EC] dark:border-[#1E2E42] space-y-3 text-xs">
+                  <div className="font-semibold text-slate-800 dark:text-slate-200 flex items-center gap-1.5">
+                    <ShieldCheck className="w-4 h-4 text-[#005EB8] dark:text-sky-300" />
+                    <span>Pre-Test Strip DNA &amp; Sample Integrity</span>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-400 mb-1">
+                        Physiological Context
+                      </label>
+                      <select
+                        value={fastingStatus}
+                        onChange={(e) =>
+                          setFastingStatus(e.target.value as FastingStatus)
+                        }
+                        className="w-full h-10 px-2.5 rounded-lg border border-[#CBD5E1] dark:border-[#24364D] bg-white dark:bg-[#111B27] text-xs"
+                      >
+                        <option value="fasting">Fasting (8–12h)</option>
+                        <option value="post_meal">Post-Meal (2h)</option>
+                        <option value="random">Random / Non-Fasting</option>
+                        <option value="not_applicable">Not Applicable</option>
+                      </select>
+                    </div>
+
+                    {test.category === 'blood' && (
+                      <div>
+                        <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-400 mb-1">
+                          Reagent Strip Batch / Lot (optional)
+                        </label>
+                        <select
+                          value={selectedBatchId}
+                          onChange={(e) => setSelectedBatchId(e.target.value)}
+                          className="w-full h-10 px-2.5 rounded-lg border border-[#CBD5E1] dark:border-[#24364D] bg-white dark:bg-[#111B27] text-xs"
+                        >
+                          <option value="">
+                            {matchingStripBatches.length === 0
+                              ? 'No batch registered (scanner unattached)'
+                              : 'Unassigned / Scanner Not Attached'}
+                          </option>
+                          {matchingStripBatches.map((b) => (
+                            <option key={b.id} value={String(b.id)}>
+                              Lot {b.lotNumber} · Exp{' '}
+                              {new Date(b.expiryDate).toLocaleDateString()} (QC:{' '}
+                              {b.qcStatus})
+                            </option>
+                          ))}
+                        </select>
+                      </div>
                     )}
-                  </span>
+                  </div>
+
+                  <div className="space-y-2 pt-1">
+                    <label className="flex items-start gap-2 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={sampleTypeConfirmed}
+                        onChange={(e) => setSampleTypeConfirmed(e.target.checked)}
+                        className="mt-0.5 h-4 w-4 accent-[#005EB8]"
+                      />
+                      <span className="text-slate-700 dark:text-slate-300">
+                        Confirmed correct specimen / placement protocol ({matchingStripProfile?.requiredSampleType || test.sensingMethod}).
+                      </span>
+                    </label>
+                    {test.category === 'blood' && (
+                      <label className="flex items-start gap-2 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={stripDamaged}
+                          onChange={(e) => setStripDamaged(e.target.checked)}
+                          className="mt-0.5 h-4 w-4 accent-rose-600"
+                        />
+                        <span className="text-slate-700 dark:text-slate-300">
+                          Flag visible strip moisture/electrode damage (blocks release for controlled retest)
+                        </span>
+                      </label>
+                    )}
+                    <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                      Optical bubble &amp; micro-volume hardware sensors are not supported on current ESP32 v1 units; checklist reflects operator confirmation.
+                    </div>
+                  </div>
                 </div>
 
                 <div className="grid grid-cols-2 sm:flex justify-between gap-2.5 pt-2">
@@ -870,6 +1187,37 @@ export function MeasurementWorkflowModal({
                   )}
                 </div>
 
+                {/* Compact Integrity Pipeline Check */}
+                <div className="p-3.5 rounded-xl border border-[#D5E0EC] dark:border-[#1E2E42] bg-[#F8FAFC] dark:bg-[#0D1622] space-y-2 text-xs">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-semibold flex items-center gap-1.5">
+                      <ShieldCheck className="w-4 h-4 text-[#005EB8] dark:text-sky-300" />
+                      <span>Diagnostic Integrity Engine</span>
+                    </span>
+                    <span
+                      className={`font-mono font-bold ${
+                        getVerificationStatusDisplay(integrityEvaluation.overallStatus)
+                          .textClass
+                      }`}
+                    >
+                      {getVerificationStatusDisplay(integrityEvaluation.overallStatus).glyph}{' '}
+                      {getVerificationStatusDisplay(integrityEvaluation.overallStatus).label}
+                    </span>
+                  </div>
+                  {integrityEvaluation.failureReasons.length > 0 && (
+                    <div className="text-rose-700 dark:text-rose-300 space-y-0.5">
+                      {integrityEvaluation.failureReasons.map((r, i) => (
+                        <div key={i}>• {r}</div>
+                      ))}
+                    </div>
+                  )}
+                  {integrityEvaluation.warnings.length > 0 && (
+                    <div className="text-slate-500 dark:text-slate-400 text-[11px]">
+                      {integrityEvaluation.warnings[0]}
+                    </div>
+                  )}
+                </div>
+
                 <div>
                   <label className="block text-xs font-medium mb-1.5">
                     Clinical Notes (optional)
@@ -892,15 +1240,27 @@ export function MeasurementWorkflowModal({
                   >
                     Edit Value
                   </button>
-                  <button
-                    type="button"
-                    onClick={() => void handleSave()}
-                    disabled={saving}
-                    className="min-h-[44px] px-5 py-2 rounded-lg hn-btn-primary text-sm font-semibold flex items-center justify-center gap-2 disabled:opacity-60"
-                  >
-                    <ClipboardCheck className="w-4 h-4 shrink-0" />
-                    <span>{saving ? 'Saving...' : 'Save Result'}</span>
-                  </button>
+                  {!integrityEvaluation.canReleaseResult ? (
+                    <button
+                      type="button"
+                      onClick={() => void handleLogRejectedAttemptAndRetest()}
+                      disabled={saving}
+                      className="min-h-[44px] px-5 py-2 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-sm font-semibold flex items-center justify-center gap-2 disabled:opacity-60"
+                    >
+                      <RefreshCw className="w-4 h-4 shrink-0" />
+                      <span>{saving ? 'Logging...' : 'Preserve Failed & Retest'}</span>
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => void handleSave()}
+                      disabled={saving}
+                      className="min-h-[44px] px-5 py-2 rounded-lg hn-btn-primary text-sm font-semibold flex items-center justify-center gap-2 disabled:opacity-60"
+                    >
+                      <ClipboardCheck className="w-4 h-4 shrink-0" />
+                      <span>{saving ? 'Verifying...' : 'Verify & Mint Passport'}</span>
+                    </button>
+                  )}
                 </div>
               </motion.div>
             )}
@@ -919,14 +1279,42 @@ export function MeasurementWorkflowModal({
                   <h3 className="font-display text-lg font-bold">
                     {saveOutcome === 'queued'
                       ? 'Queued for Synchronization'
-                      : 'Measurement Stored'}
+                      : 'Measurement Verified & Stored'}
                   </h3>
                   <p className="mt-1 text-xs text-slate-500 dark:text-slate-400 max-w-sm mx-auto leading-relaxed">
                     {saveOutcome === 'queued'
                       ? 'Backend connectivity was temporarily unavailable. Your measurement is safely queued and can be synced from the top bar.'
-                      : 'Your reading has been verified and saved to your PostgreSQL clinical record.'}
+                      : 'Your reading has been saved to PostgreSQL with Integrity Engine metadata.'}
                   </p>
                 </div>
+
+                {mintedPassport && (
+                  <div className="p-3.5 rounded-xl bg-[#F8FAFC] dark:bg-[#0D1622] border border-[#D5E0EC] dark:border-[#1E2E42] text-left text-xs space-y-1">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-semibold text-[#005EB8] dark:text-sky-300">
+                        Hema Result Passport Minted
+                      </span>
+                      <span className="font-mono font-bold">
+                        {mintedPassport.passportCode}
+                      </span>
+                    </div>
+                    <div className="font-mono text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                      SHA-256: {mintedPassport.sha256Digest}
+                    </div>
+                    {onGoToPassport && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onClose();
+                          onGoToPassport(mintedPassport.passportCode);
+                        }}
+                        className="pt-1 text-xs font-semibold text-[#005EB8] dark:text-sky-300 hover:underline"
+                      >
+                        Inspect Result Passport &amp; QR →
+                      </button>
+                    )}
+                  </div>
+                )}
 
                 <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-center gap-2.5 pt-2">
                   {savedRecord && (

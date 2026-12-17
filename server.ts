@@ -1,7 +1,7 @@
 import 'dotenv/config';
 import crypto from 'node:crypto';
 import express, { type NextFunction, type Request, type Response } from 'express';
-import { and, asc, desc, eq, gte, inArray, lte, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, gte, ilike, inArray, lte, or, sql } from 'drizzle-orm';
 import path from 'node:path';
 import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -10,16 +10,19 @@ import {
   auditLogs,
   deviceEvents,
   devices,
+  diagnosticVerificationEvents,
   measurements,
   notifications,
+  patientFacilityLinks,
   patients,
   reports,
+  stripBatches,
   testSessions,
   testTypes,
   type UserPreferences,
 } from './src/db/schema.ts';
 import { ensureTestCatalogSeeded } from './src/db/seed.ts';
-import { updateUserProfile } from './src/db/users.ts';
+import { updateUserProfile, type PublicDbUser } from './src/db/users.ts';
 import { requireAuth, type AuthRequest } from './src/middleware/auth.ts';
 import { createRateLimiter } from './src/middleware/rateLimit.ts';
 import { adminRouter } from './src/routes/adminRoutes.ts';
@@ -28,12 +31,23 @@ import {
   andAll,
   appendAuditLog,
   buildUserOrHospitalScope,
+  canAccessPatientRecord,
   canAccessScopedRecord,
+  ensureFacilityAllowsTestSlug,
   getClientIp,
+  isAnyStaffRole,
+  isPatientRole,
   sanitizeText,
 } from './src/routes/helpers.ts';
 import { hospitalRouter } from './src/routes/hospitalRoutes.ts';
+import { intelligenceBridgeRouter } from './src/routes/intelligenceAndBridgeRoutes.ts';
+import {
+  integrityPassportRouter,
+  mintResultPassportRecord,
+} from './src/routes/integrityAndPassportRoutes.ts';
+import { multiRoleRouter } from './src/routes/multiRoleRoutes.ts';
 import { sessionCalibrationRouter } from './src/routes/sessionAndCalibrationRoutes.ts';
+import { stripRouter } from './src/routes/stripRoutes.ts';
 import {
   classifyMeasurementStatus,
   getPhysiologicalBounds,
@@ -100,11 +114,60 @@ app.get('/api/test-types', async (_req: Request, res: Response) => {
   }
 });
 
-// --- Modular Auth, Hospital, Session/Calibration, and Admin Routers ---
+// --- Modular Auth, Hospital, Session/Calibration, Strip DNA, Integrity/Passport, Intelligence/Bridge, Multi-Role, and Admin Routers ---
 app.use('/api/auth', authRouter);
 app.use('/api/hospitals', hospitalRouter);
+app.use('/api/strips', stripRouter);
+app.use('/api', integrityPassportRouter);
+app.use('/api', intelligenceBridgeRouter);
 app.use('/api', sessionCalibrationRouter);
+app.use('/api', multiRoleRouter);
 app.use('/api/admin', adminRouter);
+
+async function resolveExtendedAccessiblePatientIds(dbUser: PublicDbUser): Promise<{
+  patientIdsForAllRecords: number[];
+  patientIdsForReportsOnly: number[];
+}> {
+  const fullIds = new Set<number>();
+  const reportOnlyIds = new Set<number>();
+
+  if (isPatientRole(dbUser.role) && dbUser.email) {
+    const ownPatients = await db
+      .select({ id: patients.id })
+      .from(patients)
+      .where(ilike(patients.email, dbUser.email.trim()));
+    for (const row of ownPatients) {
+      fullIds.add(row.id);
+    }
+  } else if (isAnyStaffRole(dbUser.role)) {
+    const links = await db
+      .select()
+      .from(patientFacilityLinks)
+      .where(eq(patientFacilityLinks.consentStatus, 'active'));
+    const now = Date.now();
+    for (const link of links) {
+      if (link.expiresAt && new Date(link.expiresAt).getTime() < now) continue;
+      const matchesFacility =
+        dbUser.hospitalId && link.facilityId === dbUser.hospitalId;
+      const matchesRecipient =
+        link.recipientEmail &&
+        link.recipientEmail.trim().toLowerCase() ===
+          dbUser.email.trim().toLowerCase();
+      if (!matchesFacility && !matchesRecipient) continue;
+      if (!link.patientRecordId) continue;
+      if (link.accessScope === 'reports_only') {
+        reportOnlyIds.add(link.patientRecordId);
+      } else {
+        fullIds.add(link.patientRecordId);
+      }
+    }
+  }
+
+  return {
+    patientIdsForAllRecords: Array.from(fullIds),
+    patientIdsForReportsOnly: Array.from(reportOnlyIds),
+  };
+}
 
 // --- Authenticated Profile ---
 app.get('/api/profile', requireAuth, async (req: AuthRequest, res: Response) => {
@@ -220,7 +283,19 @@ app.post('/api/devices', requireAuth, async (req: AuthRequest, res: Response) =>
     const firmwareVersion = sanitizeText(req.body?.firmwareVersion, 40);
     const hardwareRevision = sanitizeText(req.body?.hardwareRevision, 40);
     const connectionType =
-      req.body?.connectionType === 'simulated' ? 'simulated' : 'ble';
+      req.body?.connectionType === 'simulated'
+        ? 'simulated'
+        : req.body?.connectionType === 'raspberry_pi'
+          ? 'raspberry_pi'
+          : 'ble';
+    const transportType =
+      req.body?.transportType === 'raspberry_pi' ||
+      connectionType === 'raspberry_pi'
+        ? 'raspberry_pi'
+        : connectionType === 'simulated'
+          ? 'simulated'
+          : 'ble';
+    const gatewayEndpoint = sanitizeText(req.body?.gatewayEndpoint, 200);
     const sensorChannels = Array.isArray(req.body?.sensorChannels)
       ? req.body.sensorChannels.filter(
           (c: unknown): c is string => typeof c === 'string',
@@ -321,6 +396,8 @@ app.post('/api/devices', requireAuth, async (req: AuthRequest, res: Response) =>
           firmwareVersion,
           hardwareRevision,
           connectionType,
+          transportType,
+          gatewayEndpoint,
           status: 'connected',
           calibrationStatus:
             connectionType === 'simulated' ? 'calibrated' : 'uncalibrated',
@@ -478,13 +555,19 @@ app.get('/api/measurements', requireAuth, async (req: AuthRequest, res: Response
     const limitParam = Math.min(Math.max(Number(req.query.limit) || 100, 1), 500);
     const offsetParam = Math.max(Number(req.query.offset) || 0, 0);
 
-    const conditions = [
-      buildUserOrHospitalScope(
-        measurements.userUid,
-        measurements.hospitalId,
-        dbUser,
-      ),
-    ];
+    const baseScope = buildUserOrHospitalScope(
+      measurements.userUid,
+      measurements.hospitalId,
+      dbUser,
+    );
+    const { patientIdsForAllRecords } =
+      await resolveExtendedAccessiblePatientIds(dbUser);
+    const effectiveScope =
+      patientIdsForAllRecords.length > 0
+        ? or(baseScope, inArray(measurements.patientRecordId, patientIdsForAllRecords))
+        : baseScope;
+
+    const conditions = [effectiveScope];
     if (testType && testType !== 'all') {
       conditions.push(eq(measurements.testType, testType));
     }
@@ -559,13 +642,21 @@ app.post('/api/measurements', requireAuth, async (req: AuthRequest, res: Respons
     const dataSource =
       body.dataSource === 'ble_device' ||
       body.dataSource === 'manual_entry' ||
-      body.dataSource === 'simulated_device'
+      body.dataSource === 'simulated_device' ||
+      body.dataSource === 'raspberry_pi_reader'
         ? body.dataSource
         : null;
     const isSimulated = dataSource === 'simulated_device';
     const idempotencyKey = sanitizeText(body.idempotencyKey, 128);
     const notes = sanitizeText(body.notes, 400);
     const rawPacketHex = sanitizeText(body.rawPacketHex, 256);
+    const fastingStatus =
+      body.fastingStatus === 'fasting' ||
+      body.fastingStatus === 'post_meal' ||
+      body.fastingStatus === 'random' ||
+      body.fastingStatus === 'not_applicable'
+        ? body.fastingStatus
+        : null;
 
     if (rawPacketHex && !/^[0-9a-fA-F]{2,256}$/.test(rawPacketHex)) {
       res.status(400).json({ error: 'Invalid raw packet hexadecimal format.' });
@@ -675,14 +766,37 @@ app.post('/api/measurements', requireAuth, async (req: AuthRequest, res: Respons
         .from(patients)
         .where(eq(patients.id, requestedPatientId))
         .limit(1);
-      if (!ownedPatient || !canAccessScopedRecord(ownedPatient, dbUser)) {
+      if (!ownedPatient) {
         res
           .status(403)
           .json({ error: 'Patient record not authorized for this account.' });
         return;
       }
+      const patientAccess = await canAccessPatientRecord(ownedPatient, dbUser);
+      if (!patientAccess.allowed || patientAccess.readOnly) {
+        res.status(403).json({
+          error:
+            'You do not have write authorization to record clinical measurements on this patient chart.',
+        });
+        return;
+      }
       verifiedPatientRecordId = ownedPatient.id;
       resolvedHospitalId = ownedPatient.hospitalId ?? resolvedHospitalId;
+    }
+
+    if (isAnyStaffRole(dbUser.role) && resolvedHospitalId) {
+      const facilityCheck = await ensureFacilityAllowsTestSlug(
+        resolvedHospitalId,
+        testTypeSlug,
+      );
+      if (!facilityCheck.allowed) {
+        res.status(403).json({
+          error:
+            facilityCheck.reason ||
+            'Selected diagnostic test is not authorized for this facility.',
+        });
+        return;
+      }
     }
 
     let verifiedSessionRow: typeof testSessions.$inferSelect | null = null;
@@ -782,6 +896,54 @@ app.post('/api/measurements', requireAuth, async (req: AuthRequest, res: Respons
       }
     }
 
+    let verifiedStripBatchId: number | null = null;
+    if (
+      body.stripBatchId !== null &&
+      body.stripBatchId !== undefined &&
+      body.stripBatchId !== ''
+    ) {
+      const requestedBatchId = Number(body.stripBatchId);
+      if (!Number.isInteger(requestedBatchId) || requestedBatchId <= 0) {
+        res.status(400).json({ error: 'Invalid stripBatchId.' });
+        return;
+      }
+      const [batchRow] = await db
+        .select()
+        .from(stripBatches)
+        .where(eq(stripBatches.id, requestedBatchId))
+        .limit(1);
+      if (!batchRow || !canAccessScopedRecord({ userUid: batchRow.ownerUid, hospitalId: batchRow.hospitalId }, dbUser)) {
+        res.status(403).json({ error: 'Strip batch not authorized for this account.' });
+        return;
+      }
+      if (new Date(batchRow.expiryDate) < new Date() || batchRow.damageReported || batchRow.qcStatus === 'failed') {
+        res.status(400).json({
+          error: 'Selected reagent strip batch is expired, damaged, or failed QC check.',
+        });
+        return;
+      }
+      verifiedStripBatchId = batchRow.id;
+    }
+
+    let verifiedIntegrityEventId: number | null = null;
+    if (
+      body.integrityEventId !== null &&
+      body.integrityEventId !== undefined &&
+      body.integrityEventId !== ''
+    ) {
+      const reqEvId = Number(body.integrityEventId);
+      if (Number.isInteger(reqEvId) && reqEvId > 0) {
+        const [evRow] = await db
+          .select()
+          .from(diagnosticVerificationEvents)
+          .where(eq(diagnosticVerificationEvents.id, reqEvId))
+          .limit(1);
+        if (evRow && canAccessScopedRecord(evRow, dbUser)) {
+          verifiedIntegrityEventId = evRow.id;
+        }
+      }
+    }
+
     const status = classifyMeasurementStatus(
       measuredValue,
       secondaryValue,
@@ -790,9 +952,21 @@ app.post('/api/measurements', requireAuth, async (req: AuthRequest, res: Respons
     const validationStatus =
       status === 'normal' ? 'validated' : 'flagged';
 
+    const verificationStatus = isSimulated
+      ? 'SIMULATED'
+      : body.verificationStatus === 'FLAGGED' ||
+          body.verificationStatus === 'PENDING_REVIEW' ||
+          body.verificationStatus === 'REJECTED' ||
+          body.verificationStatus === 'VERIFIED'
+        ? body.verificationStatus
+        : status === 'normal'
+          ? 'VERIFIED'
+          : 'FLAGGED';
+
     let saved: typeof measurements.$inferSelect;
+    let mintedPassport: any = null;
     try {
-      saved = await db.transaction(async (tx) => {
+      const txResult = await db.transaction(async (tx) => {
         const [insertedRow] = await tx
           .insert(measurements)
           .values({
@@ -801,6 +975,7 @@ app.post('/api/measurements', requireAuth, async (req: AuthRequest, res: Respons
             patientRecordId: verifiedPatientRecordId,
             sessionId: verifiedSessionId,
             hospitalId: resolvedHospitalId,
+            stripBatchId: verifiedStripBatchId,
             testType: testMeta.slug,
             testName: testMeta.testName,
             measuredValue,
@@ -811,6 +986,9 @@ app.post('/api/measurements', requireAuth, async (req: AuthRequest, res: Respons
             dataSource,
             isSimulated,
             validationStatus,
+            verificationStatus,
+            fastingStatus,
+            integrityEventId: verifiedIntegrityEventId,
             referenceRangeSnapshot: testMeta.referenceRangeConfig,
             idempotencyKey,
             notes,
@@ -825,6 +1003,47 @@ app.post('/api/measurements', requireAuth, async (req: AuthRequest, res: Respons
             .where(eq(devices.id, verifiedDeviceId));
         }
 
+        if (verifiedStripBatchId) {
+          await tx
+            .update(stripBatches)
+            .set({ usageCount: sql`${stripBatches.usageCount} + 1` })
+            .where(eq(stripBatches.id, verifiedStripBatchId));
+        }
+
+        if (verifiedIntegrityEventId) {
+          await tx
+            .update(diagnosticVerificationEvents)
+            .set({
+              measurementId: insertedRow.id,
+              releasedToHistory: verificationStatus !== 'REJECTED',
+            })
+            .where(eq(diagnosticVerificationEvents.id, verifiedIntegrityEventId));
+        }
+
+        if (verifiedSessionId) {
+          await tx
+            .update(testSessions)
+            .set({
+              sessionStatus: 'completed',
+              completionStatus: 'complete',
+              queueStatus:
+                verificationStatus === 'FLAGGED' || status !== 'normal'
+                  ? 'flagged'
+                  : 'awaiting_review',
+              completedAt: new Date(),
+            })
+            .where(eq(testSessions.id, verifiedSessionId));
+        }
+
+        const passport = await mintResultPassportRecord({
+          tx,
+          measurement: insertedRow,
+          userUid: uid,
+          operatorLabel: dbUser.fullName || dbUser.email,
+          verificationEventId: verifiedIntegrityEventId,
+          verificationStatus,
+        });
+
         if (status === 'elevated' || status === 'critical' || status === 'low') {
           await tx.insert(notifications).values({
             userUid: uid,
@@ -834,8 +1053,10 @@ app.post('/api/measurements', requireAuth, async (req: AuthRequest, res: Respons
           });
         }
 
-        return insertedRow;
+        return { insertedRow, passport };
       });
+      saved = txResult.insertedRow;
+      mintedPassport = txResult.passport;
     } catch (insertErr: any) {
       // Handle concurrent idempotent submission race gracefully via unique index
       if (idempotencyKey && insertErr?.code === '23505') {
@@ -870,13 +1091,19 @@ app.post('/api/measurements', requireAuth, async (req: AuthRequest, res: Respons
         measuredValue: saved.measuredValue,
         secondaryValue: saved.secondaryValue,
         status: saved.status,
+        verificationStatus,
+        passportCode: mintedPassport?.passportCode,
         dataSource: saved.dataSource,
         patientRecordId: verifiedPatientRecordId,
         sessionId: verifiedSessionId,
       },
     });
 
-    res.status(201).json({ measurement: saved, deduplicated: false });
+    res.status(201).json({
+      measurement: saved,
+      passport: mintedPassport,
+      deduplicated: false,
+    });
   } catch (error) {
     console.error('Failed to save measurement:', error);
     res.status(500).json({ error: 'Failed to save measurement record.' });
@@ -900,8 +1127,34 @@ app.delete(
         .from(measurements)
         .where(eq(measurements.id, measurementId))
         .limit(1);
-      if (!existing || !canAccessScopedRecord(existing, dbUser)) {
+      if (!existing) {
         res.status(404).json({ error: 'Measurement record not found.' });
+        return;
+      }
+      if (!canAccessScopedRecord(existing, dbUser)) {
+        if (
+          isPatientRole(dbUser.role) &&
+          existing.hospitalId !== null &&
+          existing.patientRecordId
+        ) {
+          const { patientIdsForAllRecords } =
+            await resolveExtendedAccessiblePatientIds(dbUser);
+          if (patientIdsForAllRecords.includes(existing.patientRecordId)) {
+            res.status(403).json({
+              error:
+                'Clinical diagnostic records verified by a hospital or diagnostic centre are read-only and cannot be deleted by patients.',
+            });
+            return;
+          }
+        }
+        res.status(404).json({ error: 'Measurement record not found.' });
+        return;
+      }
+      if (isPatientRole(dbUser.role) && existing.hospitalId !== null) {
+        res.status(403).json({
+          error:
+            'Clinical diagnostic records verified by a hospital or diagnostic centre are read-only and cannot be deleted by patients.',
+        });
         return;
       }
 
@@ -918,15 +1171,25 @@ app.delete(
 app.get('/api/reports', requireAuth, async (req: AuthRequest, res: Response) => {
   try {
     const dbUser = req.dbUser!;
-    const scope = buildUserOrHospitalScope(
+    const baseScope = buildUserOrHospitalScope(
       reports.userUid,
       reports.hospitalId,
       dbUser,
     );
+    const { patientIdsForAllRecords, patientIdsForReportsOnly } =
+      await resolveExtendedAccessiblePatientIds(dbUser);
+    const sharedPatientIds = Array.from(
+      new Set([...patientIdsForAllRecords, ...patientIdsForReportsOnly]),
+    );
+    const effectiveScope =
+      sharedPatientIds.length > 0
+        ? or(baseScope, inArray(reports.patientRecordId, sharedPatientIds))
+        : baseScope;
+
     const rows = await db
       .select()
       .from(reports)
-      .where(scope)
+      .where(effectiveScope)
       .orderBy(desc(reports.generatedAt));
     res.json({ reports: rows });
   } catch (error) {
@@ -1013,7 +1276,14 @@ app.post('/api/reports', requireAuth, async (req: AuthRequest, res: Response) =>
         .from(patients)
         .where(eq(patients.id, requestedPatientId))
         .limit(1);
-      if (!patientRow || !canAccessScopedRecord(patientRow, dbUser)) {
+      if (!patientRow) {
+        res.status(403).json({
+          error: 'Selected patient is not authorized for this account.',
+        });
+        return;
+      }
+      const patientAccess = await canAccessPatientRecord(patientRow, dbUser);
+      if (!patientAccess.allowed) {
         res.status(403).json({
           error: 'Selected patient is not authorized for this account.',
         });
@@ -1161,22 +1431,30 @@ app.get('/api/reports/:id', requireAuth, async (req: AuthRequest, res: Response)
       .where(eq(reports.id, reportId))
       .limit(1);
 
-    if (!report || !canAccessScopedRecord(report, dbUser)) {
+    let reportAllowed = Boolean(report && canAccessScopedRecord(report, dbUser));
+    if (report && !reportAllowed && report.patientRecordId) {
+      const [patRow] = await db
+        .select()
+        .from(patients)
+        .where(eq(patients.id, report.patientRecordId))
+        .limit(1);
+      if (patRow) {
+        const access = await canAccessPatientRecord(patRow, dbUser);
+        reportAllowed = access.allowed;
+      }
+    }
+
+    if (!report || !reportAllowed) {
       res.status(404).json({ error: 'Report not found.' });
       return;
     }
 
-    const measScope = buildUserOrHospitalScope(
-      measurements.userUid,
-      measurements.hospitalId,
-      dbUser,
-    );
     const reportMeasurements =
       report.measurementIds.length > 0
         ? await db
             .select()
             .from(measurements)
-            .where(and(measScope, inArray(measurements.id, report.measurementIds)))
+            .where(inArray(measurements.id, report.measurementIds))
             .orderBy(desc(measurements.measuredAt))
         : [];
 
@@ -1201,8 +1479,34 @@ app.delete('/api/reports/:id', requireAuth, async (req: AuthRequest, res: Respon
       .from(reports)
       .where(eq(reports.id, reportId))
       .limit(1);
-    if (!existing || !canAccessScopedRecord(existing, dbUser)) {
+    if (!existing) {
       res.status(404).json({ error: 'Report not found.' });
+      return;
+    }
+    if (!canAccessScopedRecord(existing, dbUser)) {
+      if (
+        isPatientRole(dbUser.role) &&
+        existing.hospitalId !== null &&
+        existing.patientRecordId
+      ) {
+        const { patientIdsForAllRecords } =
+          await resolveExtendedAccessiblePatientIds(dbUser);
+        if (patientIdsForAllRecords.includes(existing.patientRecordId)) {
+          res.status(403).json({
+            error:
+              'Clinical reports issued by a hospital or diagnostic centre are read-only and cannot be deleted by patients.',
+          });
+          return;
+        }
+      }
+      res.status(404).json({ error: 'Report not found.' });
+      return;
+    }
+    if (isPatientRole(dbUser.role) && existing.hospitalId !== null) {
+      res.status(403).json({
+        error:
+          'Clinical reports issued by a hospital or diagnostic centre are read-only and cannot be deleted by patients.',
+      });
       return;
     }
 
@@ -1289,15 +1593,25 @@ app.post(
 app.get('/api/patients', requireAuth, async (req: AuthRequest, res: Response) => {
   try {
     const dbUser = req.dbUser!;
-    const scope = buildUserOrHospitalScope(
+    const baseScope = buildUserOrHospitalScope(
       patients.ownerUid,
       patients.hospitalId,
       dbUser,
     );
+    const { patientIdsForAllRecords, patientIdsForReportsOnly } =
+      await resolveExtendedAccessiblePatientIds(dbUser);
+    const sharedIds = Array.from(
+      new Set([...patientIdsForAllRecords, ...patientIdsForReportsOnly]),
+    );
+    const effectiveScope =
+      sharedIds.length > 0
+        ? or(baseScope, inArray(patients.id, sharedIds))
+        : baseScope;
+
     const rows = await db
       .select()
       .from(patients)
-      .where(scope)
+      .where(effectiveScope)
       .orderBy(desc(patients.createdAt));
     res.json({ patients: rows });
   } catch (error) {
@@ -1409,8 +1723,20 @@ app.patch('/api/patients/:id', requireAuth, async (req: AuthRequest, res: Respon
       .from(patients)
       .where(eq(patients.id, patientId))
       .limit(1);
-    if (!existing || !canAccessScopedRecord(existing, dbUser)) {
+    if (!existing) {
       res.status(404).json({ error: 'Patient record not found.' });
+      return;
+    }
+    const access = await canAccessPatientRecord(existing, dbUser);
+    if (!access.allowed) {
+      res.status(404).json({ error: 'Patient record not found.' });
+      return;
+    }
+    if (access.readOnly) {
+      res.status(403).json({
+        error:
+          'This patient chart is read-only for your account role or current consent scope.',
+      });
       return;
     }
 
@@ -1487,6 +1813,12 @@ app.delete(
         .limit(1);
       if (!existing || !canAccessScopedRecord(existing, dbUser)) {
         res.status(404).json({ error: 'Patient record not found.' });
+        return;
+      }
+      if (isPatientRole(dbUser.role) && existing.hospitalId !== null) {
+        res.status(403).json({
+          error: 'Patients cannot delete facility-registered clinical charts.',
+        });
         return;
       }
 
