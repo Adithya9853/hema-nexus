@@ -1616,10 +1616,14 @@ async function startServer() {
     });
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
-    console.log(`Hema Nexus server listening on http://0.0.0.0:${PORT}`);
-  });
+  if (!process.env.VERCEL) {
+    app.listen(PORT, '0.0.0.0', () => {
+      console.log(`Hema Nexus server listening on http://0.0.0.0:${PORT}`);
+    });
+  }
 }
+
+export default app;
 
 startServer().catch((err) => {
   console.error('Failed to start Hema Nexus server:', err);
