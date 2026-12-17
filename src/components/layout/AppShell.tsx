@@ -62,7 +62,7 @@ const NAV_ITEMS: {
     id: 'simulator',
     label: 'Simulated Mode',
     shortLabel: 'Simulator',
-    description: '9 blood biomarkers + vitals without hardware',
+    description: 'All 15 assay and physiological channels without hardware',
     icon: Cpu,
   },
   {

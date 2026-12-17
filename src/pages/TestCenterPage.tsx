@@ -208,7 +208,7 @@ export function TestCenterPage({
             <span className="font-semibold">
               No physical ESP32 hardware connected?
             </span>{' '}
-            Run all 9 blood parameters and 4 physiological vitals immediately in{' '}
+            Run all 10 blood parameters and 5 physiological channels immediately in{' '}
             <span className="font-mono font-semibold text-amber-800 dark:text-amber-300">
               Simulated Device Mode
             </span>

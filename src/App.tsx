@@ -69,6 +69,20 @@ const SECTION_PATHS: Record<NavSection, string> = {
   admin: '/admin',
 };
 
+// Keep bookmarked links from earlier Hema Nexus builds working after the
+// navigation paths were shortened in the current workspace.
+const LEGACY_SECTION_PATHS: Record<string, NavSection> = {
+  '/dashboard': 'home',
+  '/devices': 'device',
+  '/connect-device': 'device',
+  '/simulator-testing': 'simulator',
+  '/test-center': 'tests',
+  '/health-history': 'history',
+  '/health-trends': 'trends',
+  '/clinical-reports': 'reports',
+  '/user-profile': 'profile',
+};
+
 function parseRoutePath(pathname: string): {
   section: NavSection;
   unknownPath: string | null;
@@ -83,6 +97,10 @@ function parseRoutePath(pathname: string): {
   );
   if (matched) {
     return { section: matched[0], unknownPath: null };
+  }
+  const legacySection = LEGACY_SECTION_PATHS[normalized.toLowerCase()];
+  if (legacySection) {
+    return { section: legacySection, unknownPath: null };
   }
   return { section: 'home', unknownPath: normalized };
 }

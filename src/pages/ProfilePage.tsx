@@ -38,6 +38,7 @@ export function ProfilePage({ onNavigate }: ProfilePageProps) {
   const [savedNotice, setSavedNotice] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [qrDataUrl, setQrDataUrl] = useState<string | null>(null);
+  const [qrError, setQrError] = useState(false);
   const [copiedId, setCopiedId] = useState(false);
 
   const [hasLocalPassword, setHasLocalPassword] = useState<boolean | null>(null);
@@ -64,14 +65,24 @@ export function ProfilePage({ onNavigate }: ProfilePageProps) {
   // never unrestricted personal medical records.
   useEffect(() => {
     if (!profile) return;
+    let cancelled = false;
+    setQrError(false);
+    setQrDataUrl(null);
     const payload = JSON.stringify({
       issuer: 'hema-nexus',
       patientId: profile.patientCode,
       verificationRequired: true,
     });
     QRCode.toDataURL(payload, { width: 240, margin: 2 })
-      .then(setQrDataUrl)
-      .catch(() => setQrDataUrl(null));
+      .then((dataUrl) => {
+        if (!cancelled) setQrDataUrl(dataUrl);
+      })
+      .catch(() => {
+        if (!cancelled) setQrError(true);
+      });
+    return () => {
+      cancelled = true;
+    };
   }, [profile]);
 
   const handleSavePassword = async (e: React.FormEvent) => {
@@ -107,6 +118,11 @@ export function ProfilePage({ onNavigate }: ProfilePageProps) {
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (dateOfBirth && dateOfBirth > getLocalDateString()) {
+      setSavedNotice(null);
+      setErrorMsg('Date of birth cannot be in the future.');
+      return;
+    }
     setSaving(true);
     setSavedNotice(null);
     setErrorMsg(null);
@@ -129,11 +145,26 @@ export function ProfilePage({ onNavigate }: ProfilePageProps) {
   const handleCopyPatientId = async () => {
     if (!profile) return;
     try {
-      await navigator.clipboard.writeText(profile.patientCode);
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(profile.patientCode);
+      } else {
+        const input = document.createElement('textarea');
+        input.value = profile.patientCode;
+        input.setAttribute('readonly', '');
+        input.style.position = 'fixed';
+        input.style.opacity = '0';
+        document.body.appendChild(input);
+        input.select();
+        const copied = document.execCommand('copy');
+        input.remove();
+        if (!copied) throw new Error('Clipboard access is unavailable.');
+      }
       setCopiedId(true);
       window.setTimeout(() => setCopiedId(false), 1800);
-    } catch {
-      // Clipboard blocked
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error ? err.message : 'Unable to copy Patient ID.',
+      );
     }
   };
 
@@ -298,6 +329,7 @@ export function ProfilePage({ onNavigate }: ProfilePageProps) {
                   </label>
                   <input
                     type="date"
+                    max={getLocalDateString()}
                     value={dateOfBirth}
                     onChange={(e) => setDateOfBirth(e.target.value)}
                     className="w-full h-11 px-3 rounded-lg border border-[#D5E0EC] dark:border-[#24364D] bg-[#F8FAFC] dark:bg-[#0D1622] text-sm text-slate-900 dark:text-slate-100 focus:outline-none focus:border-[#005EB8] dark:focus:border-sky-400"
@@ -490,6 +522,10 @@ export function ProfilePage({ onNavigate }: ProfilePageProps) {
                   alt={`Patient verification QR code for ${profile.patientCode}`}
                   className="h-44 w-44 rounded-lg bg-white p-2 border border-sky-400/30"
                 />
+              ) : qrError ? (
+                <div className="h-44 w-44 rounded-lg border border-rose-400/40 bg-rose-950/25 flex items-center justify-center p-4 text-center text-xs text-rose-200">
+                  QR code could not be generated. Reload this page to retry.
+                </div>
               ) : (
                 <SkeletonBlock className="h-44 w-44" />
               )}
@@ -529,4 +565,12 @@ export function ProfilePage({ onNavigate }: ProfilePageProps) {
       </div>
     </div>
   );
+}
+
+function getLocalDateString(): string {
+  const today = new Date();
+  const localToday = new Date(
+    today.getTime() - today.getTimezoneOffset() * 60_000,
+  );
+  return localToday.toISOString().slice(0, 10);
 }

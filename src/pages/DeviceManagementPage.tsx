@@ -306,7 +306,7 @@ export function DeviceManagementPage({
                 )}
               </div>
               <p className="mt-1 text-xs text-slate-700 dark:text-amber-100/80 leading-relaxed">
-                Test all 9 blood parameters and 4 vitals directly from your phone or laptop without a physical ESP32 unit. Readings are permanently flagged as{' '}
+                Test all 10 blood parameters and 5 physiological channels directly from your phone or laptop without a physical ESP32 unit. Readings are permanently flagged as{' '}
                 <span className="font-mono font-semibold">SIMULATED</span> and separated from real BLE hardware data.
               </p>
             </div>
