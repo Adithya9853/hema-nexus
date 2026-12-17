@@ -175,10 +175,42 @@ export function SimulatorTestingPage({
     const order = new Map<string, number>(
       SIMULATOR_TEST_PANEL_SLUGS.map((s, idx) => [s, idx]),
     );
-    return testCatalog
-      .filter((t) => order.has(t.slug))
-      .slice()
-      .sort((a, b) => (order.get(a.slug) ?? 99) - (order.get(b.slug) ?? 99));
+    const fallbackTests = [
+      ['glucose', 'Blood Glucose', 'blood', 'mg/dL', 70],
+      ['cholesterol', 'Total Cholesterol', 'blood', 'mg/dL', 125],
+      ['triglycerides', 'Triglycerides', 'blood', 'mg/dL', 50],
+      ['uric_acid', 'Uric Acid', 'blood', 'mg/dL', 2.5],
+      ['hemoglobin', 'Hemoglobin', 'blood', 'g/dL', 12],
+      ['total_protein', 'Total Protein', 'blood', 'g/dL', 6],
+      ['lactate', 'Blood Lactate', 'blood', 'mmol/L', 0.5],
+      ['creatinine', 'Creatinine', 'blood', 'mg/dL', 0.5],
+      ['urea', 'Blood Urea', 'blood', 'mg/dL', 10],
+      ['blood_pressure', 'Blood Pressure', 'physiological', 'mmHg', 90],
+      ['spo2', 'SpO2 Oxygen Saturation', 'physiological', '%', 95],
+      ['heart_rate', 'Heart Rate', 'physiological', 'BPM', 60],
+      ['temperature', 'Body Temperature', 'physiological', '°C', 36],
+    ] as const;
+    const catalogBySlug = new Map(
+      testCatalog.filter((test) => order.has(test.slug)).map((test) => [test.slug, test]),
+    );
+
+    return fallbackTests.map(([slug, testName, category, unit, minNormal], index) =>
+      catalogBySlug.get(slug) ?? {
+        id: -index - 1,
+        slug,
+        testName,
+        category,
+        portNumber: null,
+        unit,
+        secondaryUnit: slug === 'blood_pressure' ? 'mmHg' : slug === 'spo2' ? 'BPM' : null,
+        availabilityStatus: 'device_required' as const,
+        sensingMethod: 'Simulated sensor channel',
+        description: 'Available in simulated device mode.',
+        instructions: [],
+        referenceRangeConfig: { minNormal, maxNormal: minNormal },
+        accentColor: '#0284C7',
+      },
+    );
   }, [testCatalog]);
 
   const selectedTestMeta =

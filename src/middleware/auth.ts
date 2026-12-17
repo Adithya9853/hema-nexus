@@ -53,6 +53,7 @@ export const requireAuth = async (
     return;
   }
 
+  let tokenVerified = false;
   try {
     if (token.startsWith('hnloc.')) {
       const claims = verifySessionToken(token);
@@ -62,6 +63,7 @@ export const requireAuth = async (
           .json({ error: 'Session expired or invalid. Please sign in again.' });
         return;
       }
+      tokenVerified = true;
       const dbUser = await getUserByUid(claims.uid);
       if (!dbUser) {
         res.status(401).json({ error: 'Account no longer exists.' });
@@ -93,6 +95,7 @@ export const requireAuth = async (
     }
 
     const decodedToken = await verifyFirebaseIdToken(token);
+    tokenVerified = true;
     const dbUser = await getOrCreateUser(
       decodedToken.uid,
       decodedToken.email || '',
@@ -124,9 +127,14 @@ export const requireAuth = async (
     req.authToken = token;
     next();
   } catch (error) {
-    console.error('Error verifying authentication token:', error);
-    res.status(401).json({
-      error: 'Session expired or invalid. Please sign in again.',
+    console.error(
+      tokenVerified ? 'Authentication data store unavailable:' : 'Error verifying authentication token:',
+      error,
+    );
+    res.status(tokenVerified ? 503 : 401).json({
+      error: tokenVerified
+        ? 'Authentication service is temporarily unavailable. Please try again.'
+        : 'Session expired or invalid. Please sign in again.',
     });
   }
 };
