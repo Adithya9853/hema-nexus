@@ -7,6 +7,11 @@ const sqlHost = process.env.SQL_HOST;
 const sqlDbName = process.env.SQL_DB_NAME;
 const user = process.env.SQL_ADMIN_USER;
 const password = process.env.SQL_ADMIN_PASSWORD;
+const configuredPort = process.env.SQL_PORT?.trim();
+const sqlPort = configuredPort ? Number(configuredPort) : undefined;
+const sslSetting = process.env.SQL_SSL?.trim().toLowerCase();
+const useSsl = sslSetting === 'true' || (!sslSetting && Boolean(process.env.VERCEL));
+const sslCa = process.env.SQL_SSL_CA?.replace(/\\n/g, '\n');
 
 if (!sqlHost) {
   throw new Error('SQL_HOST must be set in environment variables.');
@@ -31,7 +36,12 @@ export default defineConfig({
     user,
     password,
     database: sqlDbName,
-    ssl: false,
+    ...(sqlPort && Number.isInteger(sqlPort) && sqlPort > 0 && sqlPort <= 65535
+      ? { port: sqlPort }
+      : {}),
+    ssl: useSsl
+      ? { rejectUnauthorized: true, ...(sslCa ? { ca: sslCa } : {}) }
+      : false,
   },
   verbose: true,
 });
