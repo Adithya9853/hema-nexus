@@ -82,12 +82,84 @@ const apiRateLimiter = createRateLimiter({
 app.use('/api', apiRateLimiter);
 
 // --- Health & Public Catalog ---
+const REQUIRED_SCHEMA_TABLES = [
+  'audit_logs',
+  'calibration_records',
+  'clinical_annotations',
+  'device_events',
+  'device_health_telemetry',
+  'devices',
+  'diagnostic_verification_events',
+  'facility_consumables',
+  'hospitals',
+  'measurements',
+  'notifications',
+  'patient_facility_links',
+  'patient_qr_tokens',
+  'patients',
+  'reports',
+  'result_passports',
+  'strip_batches',
+  'strip_profiles',
+  'test_sessions',
+  'test_types',
+  'users',
+] as const;
+
 app.get('/api/health', async (_req: Request, res: Response) => {
   try {
     await pool.query('SELECT 1');
+    const schemaResult = await pool.query(
+      'SELECT table_name FROM information_schema.tables WHERE table_schema = current_schema() AND table_type = $1',
+      ['BASE TABLE'],
+    );
+    const existingTables = new Set(
+      schemaResult.rows.map((row: { table_name: string }) => row.table_name),
+    );
+    const missingTables = REQUIRED_SCHEMA_TABLES.filter(
+      (tableName) => !existingTables.has(tableName),
+    );
+    const columnResult = await pool.query(
+      'SELECT table_name, column_name FROM information_schema.columns WHERE table_schema = current_schema() AND (table_name, column_name) IN (($1, $2), ($3, $4), ($5, $6), ($7, $8), ($9, $10))',
+      [
+        'patients', 'abha_ready_ref',
+        'test_sessions', 'queue_status',
+        'test_sessions', 'visit_type',
+        'devices', 'transport_type',
+        'measurements', 'verification_status',
+      ],
+    );
+    const existingColumns = new Set(
+      columnResult.rows.map(
+        (row: { table_name: string; column_name: string }) =>
+          `${row.table_name}.${row.column_name}`,
+      ),
+    );
+    const requiredColumns = [
+      'patients.abha_ready_ref',
+      'test_sessions.queue_status',
+      'test_sessions.visit_type',
+      'devices.transport_type',
+      'measurements.verification_status',
+    ];
+    const missingColumns = requiredColumns.filter(
+      (columnName) => !existingColumns.has(columnName),
+    );
+    if (missingTables.length || missingColumns.length) {
+      res.status(503).json({
+        status: 'degraded',
+        database: 'connected',
+        schema: 'incomplete',
+        missingTables,
+        missingColumns,
+        timestamp: new Date().toISOString(),
+      });
+      return;
+    }
     res.json({
       status: 'ok',
       database: 'connected',
+      schema: 'ready',
       timestamp: new Date().toISOString(),
     });
   } catch (error) {
